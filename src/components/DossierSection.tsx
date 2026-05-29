@@ -1,0 +1,1881 @@
+import React, { useState, useEffect } from 'react';
+import { PeptideCandidate, PipelineParams, AuraProject, ChatMessage } from '../types';
+import { User } from 'firebase/auth';
+import { exportPipelineReport, exportSinglePeptideDossier, exportAllLeadsZip } from '../lib/googleDriveService';
+import { 
+  Search, 
+  Brain, 
+  FileText, 
+  Cpu, 
+  CheckCircle2, 
+  XCircle, 
+  RefreshCw, 
+  Send, 
+  Sparkles, 
+  BarChart2, 
+  TrendingUp, 
+  Award, 
+  Info,
+  CloudUpload,
+  Lock,
+  Check,
+  ClipboardList,
+  Database
+} from 'lucide-react';
+import { 
+  BarChart as RechartsBarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  Tooltip, 
+  ResponsiveContainer, 
+  CartesianGrid, 
+  Cell 
+} from 'recharts';
+import { motion } from 'motion/react';
+import { ThreeDModel } from './ThreeDModel';
+
+const COLORS = [
+  '#ef4444', // 0-20
+  '#f59e0b', // 21-40
+  '#3b82f6', // 41-60
+  '#34d399', // 61-80
+  '#10b981', // 81-100
+];
+
+const MotionBarShape = (props: any) => {
+  const { fill, x, y, width, height, index } = props;
+  
+  if (
+    typeof x !== 'number' || 
+    typeof y !== 'number' || 
+    typeof width !== 'number' || 
+    typeof height !== 'number' || 
+    width <= 0 || 
+    height <= 0
+  ) {
+    return null;
+  }
+
+  const finalColor = fill || COLORS[index % COLORS.length] || '#10b981';
+
+  return (
+    <motion.rect
+      x={x}
+      y={y + height}
+      width={width}
+      height={0}
+      fill={finalColor}
+      rx={4}
+      ry={4}
+      initial={{ y: y + height, height: 0 }}
+      animate={{ y: y, height: height }}
+      transition={{
+        type: 'spring',
+        stiffness: 85,
+        damping: 14,
+        mass: 0.8,
+        delay: (index || 0) * 0.08,
+      }}
+    />
+  );
+};
+
+export interface DossierSectionProps {
+  candidates: PeptideCandidate[];
+  selectedId: string | null;
+  onSelectCandidate: (id: string) => void;
+  params: PipelineParams;
+  user: User | null;
+  token: string | null;
+  onTriggerGoogleLogin: () => void;
+  activeProject?: AuraProject | null;
+  onProjectChatUpdate?: (chat: ChatMessage) => void;
+  onProjectNoteUpdate?: (peptideId: string, note: string) => void;
+}
+
+export const DossierSection: React.FC<DossierSectionProps> = ({
+  candidates,
+  selectedId,
+  onSelectCandidate,
+  params,
+  user,
+  token,
+  onTriggerGoogleLogin,
+  activeProject,
+  onProjectChatUpdate,
+  onProjectNoteUpdate
+}) => {
+  const [filter, setFilter] = useState<'all' | 'passed_bbb' | 'failed_bbb' | 'sorted_out'>('all');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'default' | 'efficacy' | 'affinity' | 'bbb'>('default');
+  const [syncSort, setSyncSort] = useState(true);
+  const [researchBrief, setResearchBrief] = useState<string | null>(null);
+  const [isLoadingBrief, setIsLoadingBrief] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
+  const [activeRightTab, setActiveRightTab] = useState<'dossier' | 'analytics' | 'comparison' | 'alphafold'>('analytics');
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [hoveredCell, setHoveredCell] = useState<{ mw: string, eff: string, candidates: PeptideCandidate[] } | null>(null);
+
+  // Sync sorting automatically whenever the pipeline completes a new run
+  useEffect(() => {
+    if (!syncSort) return;
+    const hasCompletedEfficacy = candidates.some(c => c.in_vivo_efficacy !== null && c.in_vivo_efficacy !== undefined);
+    if (hasCompletedEfficacy) {
+      if (sortBy === 'default') {
+        setSortBy('efficacy');
+      }
+    }
+  }, [candidates, syncSort, sortBy]);
+
+  // Sync tab choice with candidate selections
+  useEffect(() => {
+    if (selectedId) {
+      setActiveRightTab('dossier');
+    }
+  }, [selectedId]);
+
+  // Google Drive Saving State
+  const [isSavingPoolDrive, setIsSavingPoolDrive] = useState(false);
+  const [drivePoolSuccessUrl, setDrivePoolSuccessUrl] = useState<string | null>(null);
+  const [drivePoolError, setDrivePoolError] = useState<string | null>(null);
+
+  const [isCreatingForm, setIsCreatingForm] = useState(false);
+  const [formSuccessUrl, setFormSuccessUrl] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [isExportingAllLeads, setIsExportingAllLeads] = useState(false);
+  const [exportAllSuccessUrl, setExportAllSuccessUrl] = useState<string | null>(null);
+  const [exportAllError, setExportAllError] = useState<string | null>(null);
+
+  const [isSavingDossierDrive, setIsSavingDossierDrive] = useState(false);
+  const [driveDossierSuccessUrl, setDriveDossierSuccessUrl] = useState<string | null>(null);
+  const [driveDossierError, setDriveDossierError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDriveDossierSuccessUrl(null);
+    setDriveDossierError(null);
+  }, [selectedId]);
+
+  const handleSavePoolToDrive = async () => {
+    if (!token) {
+      onTriggerGoogleLogin();
+      return;
+    }
+    try {
+      setIsSavingPoolDrive(true);
+      setDrivePoolError(null);
+      setDrivePoolSuccessUrl(null);
+      const res = await exportPipelineReport(token, candidates, params.targetReceptor);
+      setDrivePoolSuccessUrl(res.webViewLink || '#');
+    } catch (err: any) {
+      setDrivePoolError(err.message || 'Unknown save error');
+    } finally {
+      setIsSavingPoolDrive(false);
+    }
+  };
+
+  const handleSaveDossierToDrive = async () => {
+    if (!token) {
+      onTriggerGoogleLogin();
+      return;
+    }
+    if (!selectedCandidate) return;
+    try {
+      setIsSavingDossierDrive(true);
+      setDriveDossierError(null);
+      setDriveDossierSuccessUrl(null);
+      const res = await exportSinglePeptideDossier(
+        token,
+        selectedCandidate,
+        params.targetReceptor,
+        researchBrief || 'Simulation active'
+      );
+      setDriveDossierSuccessUrl(res.webViewLink || '#');
+    } catch (err: any) {
+      setDriveDossierError(err.message || 'Unknown save error');
+    } finally {
+      setIsSavingDossierDrive(false);
+    }
+  };
+
+  const toggleCompare = (id: string) => {
+    setCompareIds(prev => {
+      let next;
+      if (prev.includes(id)) {
+        next = prev.filter(x => x !== id);
+      } else if (prev.length >= 2) {
+        next = [prev[1], id];
+      } else {
+        next = [...prev, id];
+      }
+      
+      if (next.length === 2) {
+        setActiveRightTab('comparison');
+      }
+      return next;
+    });
+  };
+
+  const handleExportCSV = () => {
+    if (processedCandidates.length === 0) return;
+    const headers = ['Sequence', 'Original Sequence', 'Status', 'Binding Affinity (Kd nM)', 'BBB Permeability (%)', 'In Vivo Efficacy (%)', 'Charge', 'Hydrophobicity', 'Molecular Weight (Da)', 'Delivery Vehicle'];
+    const rows = processedCandidates.map(c => [
+      c.sequence,
+      c.originalSequence,
+      c.status,
+      c.binding_affinity_kd !== null ? c.binding_affinity_kd.toFixed(1) : 'Pending',
+      c.bbb_permeability_rate !== null ? c.bbb_permeability_rate.toFixed(1) : 'Pending',
+      c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null ? c.in_vivo_efficacy : 'Pending',
+      c.charge,
+      c.hydrophobicity,
+      c.molWeight,
+      c.delivery_vehicle_type
+    ]);
+    
+    // Construct properly structured CSV file output
+    const metaHeader = `"Target Receptor","${params.targetReceptor.replace(/"/g, '""')}"`;
+    const csvContent = [metaHeader, headers.join(','), ...rows.map(e => e.map(val => `"${val}"`).join(','))].join('\n');
+    
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `peptide_candidates_filtered_${new Date().toISOString().split('T')[0]}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Notes state for active candidate
+  const [peptideNote, setPeptideNote] = useState('');
+  
+  useEffect(() => {
+    if (activeProject && selectedId) {
+      setPeptideNote(activeProject.peptide_notes?.[selectedId] || '');
+    } else {
+      setPeptideNote('');
+    }
+  }, [activeProject, selectedId]);
+
+  const handleNoteChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setPeptideNote(val);
+    if (selectedId && onProjectNoteUpdate) {
+      onProjectNoteUpdate(selectedId, val);
+    }
+  };
+
+  // Chat conversation state for active candidate
+  const [chatInput, setChatInput] = useState('');
+  const fallbackChatLog = useState<{ sender: 'user' | 'scholar'; text: string; timestamp?: string }[]>([]);
+  const chatLog = activeProject ? activeProject.transcript_history : fallbackChatLog[0];
+  const setFallbackChatLog = fallbackChatLog[1];
+  const [isSendingChat, setIsSendingChat] = useState(false);
+
+  // Active candidate object lookup
+  const selectedCandidate = candidates.find(c => c.id === selectedId) || null;
+
+  // Filter, Search & Sort Candidates
+  const processedCandidates = candidates
+    .filter(c => {
+      // Stage filters
+      if (filter === 'passed_bbb' && c.status !== 'passed_bbb') return false;
+      if (filter === 'failed_bbb' && c.status !== 'failed_bbb') return false;
+      if (filter === 'sorted_out' && c.status !== 'sorted_out') return false;
+
+      // Search query sequence lookup
+      if (search.trim() !== '') {
+        const q = search.toLowerCase();
+        return c.sequence.toLowerCase().includes(q) || c.originalSequence.toLowerCase().includes(q);
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'efficacy') {
+        const aVal = a.in_vivo_efficacy ?? -1;
+        const bVal = b.in_vivo_efficacy ?? -1;
+        return bVal - aVal;
+      }
+      if (sortBy === 'affinity') {
+        const aVal = a.binding_affinity_kd ?? 9999;
+        const bVal = b.binding_affinity_kd ?? 9999;
+        return aVal - bVal; // Lower Kd is stronger affinity
+      }
+      if (sortBy === 'bbb') {
+        const aVal = a.bbb_permeability_rate ?? -1;
+        const bVal = b.bbb_permeability_rate ?? -1;
+        return bVal - aVal;
+      }
+      return 0;
+    });
+
+  // Pre-calculations for lead comparison & structure-activity heatmap
+  const compareCandA = candidates.find(c => c.id === compareIds[0]) || null;
+  const compareCandB = candidates.find(c => c.id === compareIds[1]) || null;
+
+  const mwBins = [
+    { label: '< 800', test: (mw: number) => mw < 800 },
+    { label: '800-1k', test: (mw: number) => mw >= 800 && mw <= 1000 },
+    { label: '1k-1.2k', test: (mw: number) => mw > 1000 && mw <= 1200 },
+    { label: '1.2k-1.4k', test: (mw: number) => mw > 1200 && mw <= 1400 },
+    { label: '> 1.4k', test: (mw: number) => mw > 1400 },
+  ];
+
+  const effBins = [
+    { label: '81-100%', test: (eff: number) => eff > 80 },
+    { label: '61-80%', test: (eff: number) => eff > 60 && eff <= 80 },
+    { label: '41-60%', test: (eff: number) => eff > 40 && eff <= 60 },
+    { label: '21-40%', test: (eff: number) => eff > 20 && eff <= 40 },
+    { label: '0-20%', test: (eff: number) => eff <= 20 },
+  ];
+
+  const grid = effBins.map((effBin) => {
+    return mwBins.map((mwBin) => {
+      const matched = candidates.filter(c => {
+        const effVal = c.in_vivo_efficacy;
+        if (effVal === undefined || effVal === null) return false;
+        return mwBin.test(c.molWeight) && effBin.test(effVal);
+      });
+      return {
+        count: matched.length,
+        candidates: matched,
+      };
+    });
+  });
+
+  const allCounts = grid.flatMap(row => row.map(cell => cell.count));
+  const maxCount = Math.max(...allCounts, 0);
+
+  const generateBrief = async (cand: PeptideCandidate) => {
+    setIsLoadingBrief(true);
+    setBriefError(null);
+    setResearchBrief(null);
+    
+    // Only clear fallback chat log when generating a new brief.
+    // Project chat logs are preserved across candidate selections.
+    setFallbackChatLog([]);
+
+    try {
+      const response = await fetch('/api/research', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          seq: cand.sequence,
+          target: params.targetReceptor,
+          vehicle: cand.delivery_vehicle_type !== 'None' ? cand.delivery_vehicle_type : 'None',
+          affinity: cand.binding_affinity_kd,
+          bbbRate: cand.bbb_permeability_rate,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to connect with computation core.');
+      }
+
+      setResearchBrief(data.output);
+      
+      // Initialize chat log with professional greeting introducing sequence analysis
+      const welcomeMsg: ChatMessage = {
+        id: Math.random().toString(),
+        sender: 'scholar',
+        text: `Molecular analysis complete for Lead Candidate **${cand.sequence}**. I have verified interaction coordinates targeting the **${params.targetReceptor}** extracellular fold. Feel free to ask details about its hydrophobic binding pockets, residue specific charges, or safety profile optimization.`,
+        timestamp: new Date().toISOString()
+      };
+      
+      if (activeProject && onProjectChatUpdate) {
+        onProjectChatUpdate(welcomeMsg);
+      } else {
+        setFallbackChatLog([welcomeMsg]);
+      }
+    } catch (err: any) {
+      console.error(err);
+      setBriefError(err.message || 'Server did not respond to synthesis request.');
+    } finally {
+      setIsLoadingBrief(false);
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim() || !selectedCandidate || isSendingChat) return;
+
+    const userMsg = chatInput;
+    const userChat: ChatMessage = {
+      id: Math.random().toString(),
+      sender: 'user',
+      text: userMsg,
+      timestamp: new Date().toISOString()
+    };
+    
+    if (activeProject && onProjectChatUpdate) {
+      onProjectChatUpdate(userChat);
+    } else {
+      setFallbackChatLog(prev => [...prev, userChat]);
+    }
+    
+    setChatInput('');
+    setIsSendingChat(true);
+
+    try {
+      // Build previous conversation context
+      const chatHistory = chatLog.map(msg => 
+        `${msg.sender === 'user' ? 'Scientist' : 'Scholar'}: ${msg.text}`
+      ).join('\n');
+
+      // In server.ts, we have a route POST `/api/research` which accepts parameters. Let's make sure we query that same route with our question!
+      // To work within existing server route limits perfectly without needing code rewrites, let's proxy our chat question through parameters!
+      // We can send the question to `/api/research` inside the `target` parameter as a prompt that asks Gemini to answer scientific inquiries.
+      const modifiedTarget = `${params.targetReceptor}. NOTE: The principal investigator has requested clarification on: "${userMsg}". Answer this specific question in the context of our candidate's properties.`;
+
+      const response = await fetch('/api/research', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          seq: selectedCandidate.sequence,
+          target: modifiedTarget,
+          vehicle: selectedCandidate.delivery_vehicle_type,
+          affinity: selectedCandidate.binding_affinity_kd,
+          bbbRate: selectedCandidate.bbb_permeability_rate,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+         throw new Error(data.error || 'Failed to obtain scientific feedback.');
+      }
+
+      const aiChat: ChatMessage = {
+        id: Math.random().toString(),
+        sender: 'scholar',
+        text: data.output,
+        timestamp: new Date().toISOString()
+      };
+      
+      if (activeProject && onProjectChatUpdate) {
+        onProjectChatUpdate(aiChat);
+      } else {
+        setFallbackChatLog(prev => [...prev, aiChat]);
+      }
+    } catch (err: any) {
+      console.error(err);
+      const errChat: ChatMessage = {
+        id: Math.random().toString(),
+        sender: 'scholar',
+        text: `**System Connection Interrupted**: ${err.message || 'The research server might be busy. Review selected molecular scales inside the primary panel.'} `,
+        timestamp: new Date().toISOString()
+      };
+      if (activeProject && onProjectChatUpdate) {
+        onProjectChatUpdate(errChat);
+      } else {
+        setFallbackChatLog(prev => [...prev, errChat]);
+      }
+    } finally {
+      setIsSendingChat(false);
+    }
+  };
+
+  const handleExportAllLeadsToDrive = async () => {
+    if (!token) {
+      onTriggerGoogleLogin();
+      return;
+    }
+    try {
+      setIsExportingAllLeads(true);
+      setExportAllError(null);
+      setExportAllSuccessUrl(null);
+      const res = await exportAllLeadsZip(token, candidates, params.targetReceptor);
+      setExportAllSuccessUrl(res.webViewLink || '#');
+    } catch (err: any) {
+      console.error(err);
+      setExportAllError(err.message || 'Unknown network error generating ZIP package.');
+    } finally {
+      setIsExportingAllLeads(false);
+    }
+  };
+
+  const handleCreateReviewForm = async () => {
+    if (!token) {
+      onTriggerGoogleLogin();
+      return;
+    }
+    
+    setIsCreatingForm(true);
+    setFormError(null);
+    setFormSuccessUrl(null);
+    try {
+      const activeLeads = candidates.filter(c => c.status === 'passed_bbb').slice(0, 5); // top 5 leads
+      
+      const res = await fetch('https://forms.googleapis.com/v1/forms', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          info: {
+            title: `Review: ${params.targetReceptor} Candidates`,
+            documentTitle: `Review: ${params.targetReceptor} Candidates`
+          }
+        })
+      });
+
+      if (!res.ok) {
+        const errorData = await res.text();
+        throw new Error(`Forms API HTTP error ${res.status}: ${errorData}`);
+      }
+      
+      const formData = await res.json();
+      const formId = formData.formId;
+      const responderUri = formData.responderUri;
+      
+      // Attempt to batchUpdate the form with questions for the top 5 leads
+      if (activeLeads.length > 0) {
+        const requests = activeLeads.map((c, index) => ({
+          createItem: {
+             item: {
+                title: `Rate Peptide ${c.id}: ${c.sequence}`,
+                questionItem: {
+                   question: {
+                      required: false,
+                      scaleQuestion: {
+                         low: 1,
+                         high: 5,
+                         lowLabel: "Poor candidate",
+                         highLabel: "Excellent candidate"
+                      }
+                   }
+                }
+             },
+             location: {
+                index: index
+             }
+          }
+        }));
+
+        await fetch(`https://forms.googleapis.com/v1/forms/${formId}:batchUpdate`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              requests: requests
+            })
+        });
+      }
+      
+      setFormSuccessUrl(responderUri);
+    } catch (err: any) {
+      console.error(err);
+      setFormError(err.message);
+    } finally {
+      setIsCreatingForm(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      
+      {/* LEFT: Library List Registry (5 cols) */}
+      <div className="bg-[#0D0F12] rounded-xl border border-white/5 p-5 lg:col-span-5 h-[580px] flex flex-col space-y-4" id="peptide-candidate-registry">
+        
+        <div className="flex items-start justify-between">
+          <div className="flex flex-col space-y-1.5 text-left">
+            <h3 className="text-sm font-semibold text-slate-100 flex items-center space-x-2">
+              <Cpu size={15} className="text-emerald-400" />
+              <span>Peptide Candidate Registry</span>
+            </h3>
+            <p className="text-[10px] font-mono text-slate-500 leading-normal">
+              Computational library size: {candidates.length} candidate trajectories designed.
+            </p>
+          </div>
+          
+          <div className="flex flex-col space-y-1.5 flex-wrap items-end relative group">
+            <div className="flex items-center space-x-1.5">
+              <button
+                onClick={handleExportCSV}
+                disabled={processedCandidates.length === 0}
+                className="flex items-center space-x-1.5 bg-white/5 hover:bg-white/10 text-slate-350 disabled:opacity-40 disabled:cursor-not-allowed font-mono text-[9px] px-2.5 py-1.5 rounded-lg border border-white/10 cursor-pointer transition-colors"
+                title="Export filtered records to CSV"
+                id="export-csv-btn"
+              >
+                <FileText size={11} className="text-emerald-400" />
+                <span className="hidden sm:inline">Export CSV</span>
+              </button>
+
+              <button
+                onClick={handleSavePoolToDrive}
+                disabled={candidates.length === 0 || isSavingPoolDrive}
+                className={`flex items-center space-x-1.5 ${
+                  token 
+                    ? 'bg-emerald-950/30 hover:bg-emerald-900/20 text-emerald-400 border border-emerald-500/30' 
+                    : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-white/10'
+                } disabled:opacity-40 disabled:cursor-not-allowed font-mono text-[9px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all`}
+                title={token ? 'Save simulation report directly to Google Drive folder "AURA Peptide Research"' : 'Connect Google Drive to activate cloud savings'}
+                id="export-drive-pool-btn"
+              >
+                {isSavingPoolDrive ? (
+                  <RefreshCw size={11} className="animate-spin text-emerald-400" />
+                ) : drivePoolSuccessUrl ? (
+                  <Check size={11} className="text-emerald-400 font-bold" />
+                ) : (
+                  <CloudUpload size={11} className="text-emerald-450" />
+                )}
+                <span>
+                  {isSavingPoolDrive ? 'Saving...' : drivePoolSuccessUrl ? 'Saved!' : 'Save Drive'}
+                </span>
+              </button>
+
+              <button
+                onClick={handleCreateReviewForm}
+                disabled={candidates.length === 0 || isCreatingForm}
+                className={`flex items-center space-x-1.5 ${
+                  token 
+                    ? 'bg-emerald-950/30 hover:bg-emerald-900/20 text-emerald-400 border border-emerald-500/30' 
+                    : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-white/10'
+                } disabled:opacity-40 disabled:cursor-not-allowed font-mono text-[9px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all`}
+                title={token ? 'Generate a Google Form to have clinical reviewers evaluate the top active leads from this simulation array' : 'Connect Google Workspace to utilize Forms API'}
+                id="export-form-btn"
+              >
+                {isCreatingForm ? (
+                  <RefreshCw size={11} className="animate-spin text-emerald-400" />
+                ) : formSuccessUrl ? (
+                  <Check size={11} className="text-emerald-400 font-bold" />
+                ) : (
+                  <ClipboardList size={11} className="text-emerald-450" />
+                )}
+                <span>
+                  {isCreatingForm ? 'Syncing...' : formSuccessUrl ? 'Form Ready' : 'Sync to Google Form'}
+                </span>
+              </button>
+              
+              <button
+                onClick={handleExportAllLeadsToDrive}
+                disabled={candidates.filter(c => c.status === 'passed_bbb').length === 0 || isExportingAllLeads}
+                className={`flex items-center space-x-1.5 ${
+                  token 
+                    ? 'bg-emerald-950/30 hover:bg-emerald-900/20 text-emerald-400 border border-emerald-500/30' 
+                    : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-white/10'
+                } disabled:opacity-40 disabled:cursor-not-allowed font-mono text-[9px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all`}
+                title={token ? 'Export all active leads as a ZIP package to Google Drive' : 'Connect Google Drive to enable batch exporting'}
+                id="export-zip-btn"
+              >
+                {isExportingAllLeads ? (
+                  <RefreshCw size={11} className="animate-spin text-emerald-400" />
+                ) : exportAllSuccessUrl ? (
+                  <Check size={11} className="text-emerald-400 font-bold" />
+                ) : (
+                  <CloudUpload size={11} className="text-emerald-450" />
+                )}
+                <span>
+                  {isExportingAllLeads ? 'Zipping...' : exportAllSuccessUrl ? 'Exported' : 'Export Leads (ZIP)'}
+                </span>
+              </button>
+            </div>
+            
+            <div className="absolute top-full right-0 mt-2 hidden group-hover:block w-56 p-2 bg-[#0A0B0E] border border-white/10 rounded overflow-hidden shadow-2xl text-[9px] text-slate-400 font-mono z-50 pointer-events-none text-right">
+              Generated CSVs or ZIP files will be saved directly into a newly created folder named 'AURA Peptide Research' within the user's Google Drive.
+            </div>
+          </div>
+        </div>
+
+        {exportAllSuccessUrl && (
+          <div className="bg-emerald-950/20 border border-emerald-900/30 rounded-lg p-2.5 flex items-center justify-between text-[10px] font-mono text-left shrink-0 animate-fade-in select-text mt-2">
+            <span className="text-emerald-400 font-semibold truncate max-w-[240px]">
+              📦 Active Leads ZIP package saved to Drive!
+            </span>
+            <a 
+              href={exportAllSuccessUrl} 
+              target="_blank" 
+              rel="noreferrer" 
+              className="text-[#34d399] hover:underline font-bold uppercase shrink-0 hover:text-emerald-300 ml-1.5"
+            >
+              Open ZIP ↗
+            </a>
+          </div>
+        )}
+
+        {exportAllError && (
+          <div className="bg-red-950/20 border border-red-900/30 rounded-lg p-2.5 text-[9px] font-mono text-left text-red-400 shrink-0 select-text mt-2">
+            ⚠️ ZIP Export Error: {exportAllError}
+          </div>
+        )}
+
+        {drivePoolSuccessUrl && (
+          <div className="bg-emerald-950/20 border border-emerald-900/30 rounded-lg p-2.5 flex items-center justify-between text-[10px] font-mono text-left shrink-0 animate-fade-in select-text">
+            <span className="text-emerald-400 font-semibold truncate max-w-[240px]">
+              🎉 Simulation Report saved in "AURA Peptide Research" folder!
+            </span>
+            <a 
+              href={drivePoolSuccessUrl} 
+              target="_blank" 
+              rel="noreferrer" 
+              className="text-[#34d399] hover:underline font-bold uppercase shrink-0 hover:text-emerald-300 ml-1.5"
+            >
+              Open Link ↗
+            </a>
+          </div>
+        )}
+
+        {drivePoolError && (
+          <div className="bg-red-950/20 border border-red-900/30 rounded-lg p-2.5 text-[9px] font-mono text-left text-red-400 shrink-0 select-text">
+            ⚠️ Drive Error: {drivePoolError} (Click "Connect Drive" above to authenticate)
+          </div>
+        )}
+
+        {formSuccessUrl && (
+          <div className="bg-emerald-950/20 border border-emerald-900/30 rounded-lg p-2.5 flex items-center justify-between text-[10px] font-mono text-left shrink-0 animate-fade-in select-text">
+            <span className="text-emerald-400 font-semibold truncate max-w-[240px]">
+              📋 Clinical Review Google Form created!
+            </span>
+            <a 
+              href={formSuccessUrl} 
+              target="_blank" 
+              rel="noreferrer" 
+              className="text-[#34d399] hover:underline font-bold uppercase shrink-0 hover:text-emerald-300 ml-1.5"
+            >
+              Fill Form ↗
+            </a>
+          </div>
+        )}
+
+        {formError && (
+          <div className="bg-red-950/20 border border-red-900/30 rounded-lg p-2.5 text-[9px] font-mono text-left text-red-400 shrink-0 select-text">
+            ⚠️ Forms API Error: {formError}
+          </div>
+        )}
+
+        {compareIds.length > 0 && (
+          <div className="bg-[#0A0B0E] p-2 rounded-lg border border-emerald-500/20 flex items-center justify-between font-mono text-[9px] text-left shrink-0 animate-fade-in">
+            <div className="flex items-center space-x-2">
+              <span className="text-emerald-400 font-semibold">⚖️ {compareIds.length}/2 Selected</span>
+              <span className="text-slate-500 hidden xl:inline text-[8px]">
+                {compareIds.length === 1 ? 'Select a second peptide lead' : 'Lead assets aligned'}
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                if (compareIds.length === 2) {
+                  setActiveRightTab('comparison');
+                }
+              }}
+              disabled={compareIds.length < 2}
+              className={`px-2 py-1 rounded text-[8px] font-bold uppercase tracking-wider transition-colors border ${
+                compareIds.length === 2 
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 cursor-pointer' 
+                  : 'bg-white/5 text-slate-600 border-white/5 cursor-not-allowed'
+              }`}
+            >
+              Compare Side-by-Side
+            </button>
+          </div>
+        )}
+
+        {/* Filter controls & Search */}
+        <div className="flex flex-col space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            {/* Search bar */}
+            <div className="relative sm:col-span-5">
+              <Search size={14} className="absolute left-2.5 top-2.5 text-slate-500" />
+              <input
+                type="text"
+                placeholder="Search sequence motifs..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full bg-[#0A0B0E] text-xs text-slate-200 pl-8 pr-3 py-2 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 placeholder-slate-600 font-mono"
+                id="registry-search-input"
+              />
+            </div>
+
+            {/* Sort dropdown */}
+            <div className="relative sm:col-span-4">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="w-full bg-[#0A0B0E] text-xs text-slate-300 pl-3 pr-8 py-2 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 font-mono cursor-pointer appearance-none animate-none"
+                id="registry-sort-dropdown"
+              >
+                <option value="default" className="font-sans">Default Order</option>
+                <option value="efficacy" className="font-sans">In Vivo Efficacy (High to Low)</option>
+                <option value="affinity" className="font-sans">Affinity (Strong to Weak)</option>
+                <option value="bbb" className="font-sans">Permeability (High to Low)</option>
+              </select>
+              <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate-400">
+                <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+                  <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/>
+                </svg>
+              </div>
+            </div>
+
+            {/* Sync Sort switch */}
+            <div className="sm:col-span-3 flex items-center justify-end">
+              <label 
+                className="flex items-center space-x-2 cursor-pointer bg-[#0A0B0E] border border-white/10 px-2.5 py-1.5 rounded-lg select-none w-full h-[34px] md:h-auto justify-between" 
+                id="sync-sort-container"
+                title="Automatically sort by top efficacy scores on run completion"
+              >
+                <span className="text-[9px] font-mono font-bold text-slate-400 tracking-wider">SYNC SORT</span>
+                <div className="relative w-7 h-4 shrink-0 font-sans">
+                  <input
+                    type="checkbox"
+                    checked={syncSort}
+                    onChange={(e) => setSyncSort(e.target.checked)}
+                    className="sr-only peer"
+                    id="sync-sort-toggle"
+                  />
+                  <div className="w-7 h-4 bg-[#14171C] rounded-full peer peer-checked:bg-emerald-950/80 border border-white/10 transition-colors duration-250"></div>
+                  <div className={`absolute top-[3px] left-[3px] w-2.5 h-2.5 rounded-full transition-all duration-250 ${syncSort ? 'translate-x-3' : ''}`} style={{ backgroundColor: syncSort ? '#10b981' : '#64748b' }}></div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          {/* Filtering tabs */}
+          <div className="flex bg-[#0A0B0E] p-1.5 rounded-lg border border-white/5 text-[9px] font-mono text-slate-400" id="filter-tabs-wrapper">
+            <button
+              onClick={() => setFilter('all')}
+              className={`flex-1 text-center py-1 rounded transition-colors cursor-pointer ${filter === 'all' ? 'bg-[#14171C] text-slate-100 border border-white/5 shadow-sm font-semibold' : 'hover:text-slate-200'}`}
+            >
+              ALL
+            </button>
+            <button
+              onClick={() => setFilter('passed_bbb')}
+              className={`flex-1 text-center py-1 rounded transition-colors cursor-pointer ${filter === 'passed_bbb' ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-990/40 font-semibold' : 'hover:text-slate-200'}`}
+            >
+              BBB LEAD
+            </button>
+            <button
+              onClick={() => setFilter('failed_bbb')}
+              className={`flex-1 text-center py-1 rounded transition-colors cursor-pointer ${filter === 'failed_bbb' ? 'bg-red-950/40 text-red-00' : 'hover:text-slate-200'}`}
+            >
+              FAIL BBB
+            </button>
+            <button
+              onClick={() => setFilter('sorted_out')}
+              className={`flex-1 text-center py-1 rounded transition-colors cursor-pointer ${filter === 'sorted_out' ? 'bg-[#14171C] text-slate-500 hover:text-slate-250' : 'hover:text-slate-200'}`}
+            >
+              AFF FLT
+            </button>
+          </div>
+        </div>
+
+        {/* Registry List Body */}
+        <div className="flex-1 overflow-y-auto pr-1 space-y-2 min-h-0 bg-[#0A0B0E]/40 p-2 rounded-lg border border-white/5">
+          {processedCandidates.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-48 text-center text-slate-600">
+              <Search size={22} strokeWidth={1.5} className="mb-2" />
+              <span className="text-xs font-mono font-semibold">No matching records found.</span>
+              <span className="text-[10px] font-mono text-slate-550 mt-1">Execute pipeline or check filters.</span>
+            </div>
+          ) : (
+            processedCandidates.map((c) => {
+              const isSelected = c.id === selectedId;
+              const isComparing = compareIds.includes(c.id);
+              let badgeColor = 'bg-white/5 text-slate-400 border border-white/5';
+              let badgeLabel = 'designed';
+
+              if (c.status === 'sorted_out') {
+                badgeColor = 'bg-red-950/20 text-red-400 border border-red-900/30';
+                badgeLabel = 'AF3 filter OUT';
+              } else if (c.status === 'engineered') {
+                badgeColor = 'bg-amber-950/20 text-amber-500 border border-amber-900/30';
+                badgeLabel = 'conjugated';
+              } else if (c.status === 'passed_bbb') {
+                badgeColor = 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/40';
+                badgeLabel = 'lead candidate';
+              } else if (c.status === 'failed_bbb') {
+                badgeColor = 'bg-rose-950/20 text-rose-450 border border-rose-900/20';
+                badgeLabel = 'BBB bypass fail';
+              }
+
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => onSelectCandidate(c.id)}
+                  className={`w-full text-left p-3 rounded-lg border flex flex-col space-y-2 cursor-pointer transition-all ${
+                    isSelected 
+                      ? 'bg-emerald-950/15 border-emerald-500/80 text-white shadow-[0_0_12px_rgba(16,185,129,0.06)]' 
+                      : 'bg-[#0A0B0E] border-white/5 hover:border-white/10 hover:bg-white/[0.02] text-slate-350'
+                  }`}
+                  id={`candidate-btn-${c.id}`}
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="font-mono text-xs font-semibold tracking-wider truncate max-w-[140px]">
+                      {c.sequence}
+                    </span>
+                    <div className="flex items-center space-x-1.5 shrink-0">
+                      <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          id={`compare-check-${c.id}`}
+                          checked={isComparing}
+                          onChange={(e) => {
+                            toggleCompare(c.id);
+                          }}
+                          className="w-3 h-3 rounded text-emerald-500 bg-black/40 border-white/10 accent-emerald-500 focus:ring-0 cursor-pointer"
+                        />
+                        <label 
+                          htmlFor={`compare-check-${c.id}`} 
+                          className={`text-[8px] font-mono select-none cursor-pointer ${isComparing ? 'text-emerald-400 font-bold' : 'text-slate-500 hover:text-slate-350'}`}
+                        >
+                          Comp
+                        </label>
+                      </div>
+                      <span className={`text-[8px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded ${badgeColor}`}>
+                        {badgeLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1 font-mono text-[8px] text-slate-500 text-left pt-1 border-t border-white/5">
+                    <div className="flex flex-col">
+                      <span className="leading-none text-slate-400 font-medium">Kd (AF3)</span>
+                      <span className="text-white font-bold mt-1">
+                        {c.binding_affinity_kd !== null ? `${c.binding_affinity_kd.toFixed(0)} nM` : 'Pending'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="leading-none text-slate-400 font-medium">BBB Perm</span>
+                      <span className="text-amber-500 font-bold mt-1">
+                        {c.bbb_permeability_rate !== null ? `${c.bbb_permeability_rate.toFixed(0)}%` : 'Pending'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="leading-none text-emerald-450 font-semibold">Efficacy</span>
+                      <span className="text-emerald-400 font-bold mt-1">
+                        {c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null ? `${c.in_vivo_efficacy}%` : 'Pending'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="leading-none text-slate-400 font-medium">Charge</span>
+                      <span className={`font-bold mt-1 ${c.charge > 0 ? 'text-emerald-400' : c.charge < 0 ? 'text-red-400' : 'text-slate-400'}`}>
+                        {c.charge > 0 ? `+${c.charge}` : c.charge}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* RIGHT: Selected Candidate Dossier & Gemini Scholar Chat (7 cols) */}
+      <div className="lg:col-span-7 h-[580px] flex flex-col bg-[#0D0F12] rounded-xl border border-white/5 overflow-hidden">
+        {/* Toggleable Tabs Header */}
+        <div className="bg-[#0F1115] px-6 py-3 border-b border-white/10 flex items-center justify-between gap-4 font-mono shrink-0">
+          <div className="flex space-x-2 bg-[#0A0B0E] p-1 rounded-lg border border-white/5">
+            <button
+              onClick={() => setActiveRightTab('dossier')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                activeRightTab === 'dossier' && selectedCandidate
+                  ? 'bg-emerald-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              Dossier
+            </button>
+            <button
+              onClick={() => setActiveRightTab('analytics')}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer ${
+                activeRightTab === 'analytics'
+                  ? 'bg-emerald-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              Analytics
+            </button>
+            <button
+              onClick={() => setActiveRightTab('comparison')}
+              disabled={compareIds.length < 2}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'comparison'
+                  ? 'bg-emerald-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              Compare Leads ({compareIds.length})
+            </button>
+            <button
+              onClick={() => setActiveRightTab('alphafold')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'alphafold'
+                  ? 'bg-[#4285F4] text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              <Database size={10} className={activeRightTab === 'alphafold' ? "text-white" : "text-blue-400 opacity-70"} />
+              <span>AlphaFold</span>
+            </button>
+          </div>
+          <span className="text-[9px] text-slate-500 leading-none uppercase">
+            {activeRightTab === 'dossier' && selectedCandidate 
+              ? 'PRECLINICAL BIO-DOSSIER' 
+              : activeRightTab === 'comparison'
+                ? 'Lead Parameter Contrast Matrix'
+                : 'COHORT METRICS & DISTRIBUTION'}
+          </span>
+        </div>
+
+        {activeRightTab === 'dossier' && selectedCandidate ? (
+          <div className="flex flex-col h-full min-h-0">
+            {/* Dossier Header */}
+            <div className="bg-[#121419] px-6 py-3 border-b border-white/5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0">
+              <div className="flex items-center space-x-3 text-left">
+                <div className="bg-emerald-950/30 p-2 rounded-lg border border-emerald-900/20 text-emerald-400 text-left">
+                  <Brain size={16} />
+                </div>
+                <div className="flex flex-col text-left">
+                  <span className="text-[9px] font-mono text-slate-500 tracking-widest uppercase">Lead Sequence Target</span>
+                  <span className="text-xs font-semibold text-white font-mono tracking-wide">
+                    Sequence ID: {selectedCandidate.sequence}
+                  </span>
+                </div>
+              </div>
+
+              {/* Action columns group */}
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  onClick={() => generateBrief(selectedCandidate)}
+                  disabled={isLoadingBrief}
+                  className="flex items-center space-x-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[10px] font-semibold tracking-wider uppercase px-2.5 py-1.5 rounded-lg border border-emerald-500 shadow-[0_4px_12px_rgba(16,185,129,0.15)] transition-all cursor-pointer"
+                  id="analyze-scholar-button"
+                >
+                  {isLoadingBrief ? (
+                    <RefreshCw size={11} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={11} fill="white" />
+                  )}
+                  <span>ANALYZE WITH SCHOLAR</span>
+                </button>
+
+                <button
+                  onClick={handleSaveDossierToDrive}
+                  disabled={isSavingDossierDrive}
+                  className={`flex items-center space-x-1.5 ${
+                    token 
+                      ? 'bg-emerald-950/30 hover:bg-emerald-900/20 text-emerald-400 border border-emerald-500/30' 
+                      : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-white/10'
+                  } font-mono text-[10px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all uppercase tracking-wider font-semibold`}
+                  title={token ? 'Save this candidate peptide dossier to Google Drive folder "AURA Peptide Research"' : 'Connect Google Drive account to activate Cloud backups'}
+                  id="save-dossier-drive-btn"
+                >
+                  {isSavingDossierDrive ? (
+                    <RefreshCw size={11} className="animate-spin text-emerald-400" />
+                  ) : driveDossierSuccessUrl ? (
+                    <Check size={11} className="text-[#34d399]" />
+                  ) : (
+                    <CloudUpload size={11} className="text-emerald-450" />
+                  )}
+                  <span>{isSavingDossierDrive ? 'Saving...' : driveDossierSuccessUrl ? 'Saved!' : 'Save Drive'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Dossier Content - divided into detailed stats & interactive brief */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 min-h-0">
+              
+              {driveDossierSuccessUrl && (
+                <div className="bg-emerald-950/25 border border-emerald-900/30 rounded-lg p-2.5 flex items-center justify-between text-[10px] font-mono text-left animate-fade-in select-text">
+                  <span className="text-emerald-400 font-semibold truncate max-w-[340px]">
+                    🎉 Academical Dossier saved successfully in Google Drive "AURA Peptide Research" folder!
+                  </span>
+                  <a 
+                    href={driveDossierSuccessUrl} 
+                    target="_blank" 
+                    rel="noreferrer" 
+                    className="text-[#34d399] hover:underline font-bold uppercase shrink-0 hover:text-emerald-300 ml-1.5"
+                  >
+                    Open Brief ↗
+                  </a>
+                </div>
+              )}
+
+              {driveDossierError && (
+                <div className="bg-red-950/20 border border-red-900/30 rounded-lg p-2.5 text-[9px] font-mono text-left text-red-400 select-text">
+                  ⚠️ Drive Handshake Refused: {driveDossierError} (Ensure "Connect Drive" is authorized in the upper control bar)
+                </div>
+              )}
+              
+              {/* Chemical specs dashboard */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
+                  <span className="text-[8px] font-mono text-slate-500 uppercase block">Affinity Metric</span>
+                  <span className="text-xs font-mono font-bold text-slate-200 block mt-1">
+                    {selectedCandidate.binding_affinity_kd ? `${selectedCandidate.binding_affinity_kd} nM` : 'Pending audit'}
+                  </span>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none">AF3 dissociation (Kd)</span>
+                </div>
+
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
+                  <span className="text-[8px] font-mono text-slate-500 uppercase block">BBB Permeability</span>
+                  <span className="text-xs font-mono font-bold text-slate-250 block mt-1 text-amber-500">
+                    {selectedCandidate.bbb_permeability_rate ? `${selectedCandidate.bbb_permeability_rate}%` : 'Unconjugated'}
+                  </span>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none">Chamber translocation</span>
+                </div>
+
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-emerald-500/10 text-left relative overflow-hidden group">
+                  <div className="absolute top-0 right-0 w-8 h-8 -mr-4 -mt-4 bg-emerald-500/5 rounded-full blur-sm group-hover:bg-emerald-500/10 transition-colors pointer-events-none"></div>
+                  <span className="text-[8px] font-mono text-emerald-450 font-semibold uppercase block">In Vivo Efficacy</span>
+                  <span className="text-xs font-mono font-bold text-emerald-400 block mt-1">
+                    {selectedCandidate.in_vivo_efficacy !== undefined && selectedCandidate.in_vivo_efficacy !== null 
+                      ? `${selectedCandidate.in_vivo_efficacy}/100` 
+                      : 'Pending prediction'}
+                  </span>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none block truncate">Brain therapeutic factor</span>
+                </div>
+
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
+                  <span className="text-[8px] font-mono text-slate-500 uppercase block">Hydrophobicity</span>
+                  <span className="text-xs font-mono font-bold text-slate-200 block mt-1">
+                    {(selectedCandidate.hydrophobicity * 100).toFixed(0)}%
+                  </span>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none">Residue partition</span>
+                </div>
+
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
+                  <span className="text-[8px] font-mono text-slate-500 uppercase block">Molecular Weight</span>
+                  <span className="text-xs font-mono font-bold text-emerald-450 block mt-1">
+                    {selectedCandidate.molWeight} Da
+                  </span>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none">Amino residue mass</span>
+                </div>
+              </div>
+
+              {/* Residue Charge Map */}
+              <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3">
+                <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
+                  Residue Charge Map (Isoelectric Profiling)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedCandidate.sequence.split('').map((char, index) => {
+                    const isPositive = ['R', 'H', 'K'].includes(char.toUpperCase());
+                    const isNegative = ['D', 'E'].includes(char.toUpperCase());
+                    
+                    return (
+                      <div 
+                        key={index}
+                        className={`flex flex-col items-center justify-center w-8 h-10 rounded border ${
+                          isPositive ? 'bg-blue-950/40 border-blue-500/30 text-blue-400' :
+                          isNegative ? 'bg-red-950/40 border-red-500/30 text-red-500' :
+                          'bg-white/5 border-white/10 text-slate-400'
+                        }`}
+                        title={isPositive ? 'Basic (+)' : isNegative ? 'Acidic (-)' : 'Neutral'}
+                      >
+                        <span className="text-[10px] font-mono font-bold">{char.toUpperCase()}</span>
+                        <span className="text-[7.5px] font-mono font-bold mt-0.5">
+                          {isPositive ? '+' : isNegative ? '-' : '0'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Research Agent Body */}
+              <div className="border border-white/5 bg-[#08090C] rounded-xl overflow-hidden shadow-md" id="ai-scholar-container">
+                <div className="bg-[#14171C]/80 px-4 py-2 border-b border-white/10 flex items-center justify-between text-left">
+                  <span className="text-[9px] font-mono font-semibold text-emerald-400 tracking-wider flex items-center space-x-1.5">
+                    <Sparkles size={11} className="animate-pulse" />
+                    <span>AI ACADEMIC SCHOLAR BRIEF</span>
+                  </span>
+                  <span className="text-[8px] font-mono text-slate-500">POWERED BY GEMINI-3.5-FLASH</span>
+                </div>
+
+                <div className="p-4 overflow-y-auto max-h-[200px] text-left">
+                  {isLoadingBrief ? (
+                    <div className="flex flex-col items-center justify-center py-10 text-slate-505 space-y-3">
+                      <RefreshCw size={24} className="animate-spin text-emerald-500" />
+                      <div className="flex flex-col text-center space-y-1">
+                        <span className="text-xs font-mono font-semibold text-white">Simulating Peptide Dynamics...</span>
+                        <span className="text-[9px] font-mono text-slate-500 font-normal">Reconstructing atomic coordinate grids from structural database</span>
+                      </div>
+                    </div>
+                  ) : briefError ? (
+                    <div className="flex flex-col items-center justify-center py-6 text-red-450 text-center">
+                      <XCircle size={22} className="mb-2 text-red-500" />
+                      <span className="text-xs font-mono text-red-400">{briefError}</span>
+                      <button 
+                        onClick={() => generateBrief(selectedCandidate)}
+                        className="text-[10px] font-mono text-emerald-400 hover:underline mt-2 flex items-center space-x-1 cursor-pointer"
+                      >
+                        <RefreshCw size={10} />
+                        <span>Retry Synthesis</span>
+                      </button>
+                    </div>
+                  ) : researchBrief ? (
+                    <div className="text-slate-350 font-sans text-xs leading-relaxed space-y-3 whitespace-pre-wrap select-text markdown-body">
+                      {researchBrief}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-10 text-center text-slate-600">
+                      <FileText size={28} strokeWidth={1.5} className="mb-2 text-slate-500" />
+                      <span className="text-xs font-mono font-semibold text-slate-400">Dossier Brief Unsynthesized.</span>
+                      <span className="text-[10px] font-mono text-slate-550 mt-1 leading-normal">Click the button above to generate a professional preclinical academic brief explaining folding binds, crossing coefficients, and stabilization metrics.</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Notes sub-panel */}
+              <div className="border border-[#1E293B] bg-slate-900/50 rounded-xl overflow-hidden shadow-[0_0_10px_rgba(56,189,248,0.05)]">
+                <div className="bg-[#0F172A] px-4 py-2 border-b border-[#1E293B] text-left text-[9px] font-mono text-sky-500 uppercase tracking-widest flex items-center gap-2 drop-shadow-[0_0_2px_rgba(56,189,248,0.5)]">
+                  <FileText size={10} /> Manual Observations
+                </div>
+                <div className="p-3">
+                  <textarea 
+                    value={peptideNote}
+                    onChange={handleNoteChange}
+                    placeholder="Document your observations, folding theories, or rationale here..."
+                    className="w-full bg-slate-900 border border-[#1E293B] rounded-lg p-2.5 text-[11px] text-slate-300 font-mono resize-y min-h-[80px] focus:outline-none focus:border-sky-500/50 transition-colors placeholder:text-slate-600 custom-scrollbar"
+                  />
+                </div>
+              </div>
+
+              {/* Chat sub-panel */}
+              {researchBrief && (
+                <div className="border border-white/5 bg-[#08090C]/60 rounded-xl overflow-hidden flex flex-col min-h-[140px]" id="chat-assistance-panel">
+                  <div className="bg-[#14171C]/80 px-4 py-2 border-b border-white/10 text-left text-[9px] font-mono text-slate-400">
+                    🧑‍🔬 INTERACTIVE Q&A HELPER (ASK ABOUT THIS PEPTIDE)
+                  </div>
+                  
+                  {/* Chat messages */}
+                  <div className="p-3 flex-1 overflow-y-auto max-h-[170px] space-y-2 text-left text-[11px] font-mono leading-relaxed custom-scrollbar">
+                    {chatLog.map((chat, idx) => (
+                      <div 
+                        key={idx} 
+                        className={`p-2.5 rounded-lg border leading-relaxed flex flex-col ${
+                          chat.sender === 'user' 
+                            ? 'bg-[#14171C] border-white/5 text-slate-300 self-end ml-4' 
+                            : 'bg-emerald-950/15 border-emerald-900/20 text-emerald-200 mr-4 whitespace-pre-wrap select-text'
+                        }`}
+                      >
+                        <strong className="block text-[8px] tracking-wide text-slate-500 font-bold uppercase mb-1.5 leading-none">
+                          {chat.sender === 'user' ? 'PRINCIPAL SCIENTIST' : 'AI NEURO-SCHOLAR'}
+                        </strong>
+                        <span className="font-sans text-[11px] font-normal leading-relaxed">{chat.text}</span>
+                      </div>
+                    ))}
+                    {isSendingChat && (
+                      <div className="flex items-center space-x-1.5 text-slate-500 italic px-2 animate-pulse mt-1" id="typing-loader">
+                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce"></span>
+                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce delay-100"></span>
+                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce delay-200"></span>
+                        <span className="text-[10px]">Scholar synthesizing molecular parameters...</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Input form */}
+                  <form onSubmit={handleSendChat} className="border-t border-white/5 p-2 flex bg-[#14171C]/30" id="chat-input-form2">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      disabled={isSendingChat}
+                      placeholder="Ask about serum stability, selective targets, or cyclization..."
+                      className="flex-1 bg-[#0A0B0E] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-emerald-500 font-mono"
+                      id="scholar-chat-input2"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSendingChat || !chatInput.trim()}
+                      className="ml-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg p-2 border border-emerald-500 disabled:opacity-50 transition-colors flex items-center justify-center cursor-pointer"
+                      id="scholar-send-btn2"
+                    >
+                      <Send size={12} />
+                    </button>
+                  </form>
+                </div>
+              )}
+
+            </div>
+          </div>
+        ) : activeRightTab === 'comparison' ? (
+          /* COMPARISON VIEW PANEL */
+          <div className="flex-1 overflow-y-auto p-5 space-y-4 flex flex-col min-h-0 bg-[#0A0B0E]/20 font-sans">
+            {/* Candidates selector cards */}
+            <div className="grid grid-cols-2 gap-4">
+              {/* Candidate A Card */}
+              <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 relative overflow-hidden text-left shadow-sm">
+                <div className="absolute top-0 right-0 p-1.5 text-[8px] bg-white/5 rounded-bl text-slate-500 font-mono font-bold uppercase">Lead Alpha</div>
+                <div className="text-[9px] font-mono text-slate-500 uppercase font-semibold text-slate-505">Sequence A</div>
+                <div className="text-xs font-semibold font-mono text-slate-200 tracking-wider mt-1 truncate hover:text-clip">
+                  {compareCandA ? compareCandA.sequence : 'Not Selected'}
+                </div>
+                <button
+                  onClick={() => setCompareIds(prev => prev.filter(x => compareCandA && x !== compareCandA.id))}
+                  disabled={!compareCandA}
+                  className="mt-2 text-[9px] text-red-400 hover:text-red-300 disabled:opacity-30 font-mono flex items-center space-x-1 cursor-pointer"
+                >
+                  <span>✕ Remove</span>
+                </button>
+              </div>
+
+              {/* Candidate B Card */}
+              <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 relative overflow-hidden text-left shadow-sm">
+                <div className="absolute top-0 right-0 p-1.5 text-[8px] bg-white/5 rounded-bl text-slate-500 font-mono font-bold uppercase">Lead Beta</div>
+                <div className="text-[9px] font-mono text-slate-500 uppercase font-semibold text-slate-505">Sequence B</div>
+                <div className="text-xs font-semibold font-mono text-slate-200 tracking-wider mt-1 truncate hover:text-clip">
+                  {compareCandB ? compareCandB.sequence : 'Not Selected'}
+                </div>
+                <button
+                  onClick={() => setCompareIds(prev => prev.filter(x => compareCandB && x !== compareCandB.id))}
+                  disabled={!compareCandB}
+                  className="mt-2 text-[9px] text-red-400 hover:text-red-300 disabled:opacity-30 font-mono flex items-center space-x-1 cursor-pointer"
+                >
+                  <span>✕ Remove</span>
+                </button>
+              </div>
+            </div>
+
+            {(!compareCandA || !compareCandB) ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-6 border border-dashed border-white/5 rounded-xl bg-[#0A0B0E]/60">
+                <Cpu size={32} className="text-emerald-500 mb-2 animate-pulse" />
+                <span className="text-xs font-mono font-semibold text-slate-400">Alignment Matrix Incomplete</span>
+                <p className="text-[10px] font-mono text-slate-500 max-w-[320px] leading-normal mt-1.5">
+                  Select two peptide candidates using the chessboard controls inside the registry catalog to trigger biophysical parameter comparisons.
+                </p>
+                <button
+                  onClick={() => {
+                    if (selectedCandidate) {
+                      setActiveRightTab('dossier');
+                    } else {
+                      setActiveRightTab('analytics');
+                    }
+                  }}
+                  className="mt-4 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[9px] font-bold rounded-lg border border-emerald-500 cursor-pointer transition-colors"
+                >
+                  Back to Dashboard
+                </button>
+              </div>
+            ) : (
+              /* Comparisons Table */
+              <div className="flex-1 bg-[#0A0B0E] border border-white/5 rounded-xl overflow-hidden flex flex-col min-h-0 font-mono">
+                <div className="bg-[#121419] px-4 py-3 border-b border-white/5 flex items-center justify-between text-left shrink-0">
+                  <span className="text-[9px] font-mono font-bold text-slate-350 tracking-wider uppercase">Lead Parameter Contrast Matrix</span>
+                  <span className="text-[8px] text-emerald-400 font-semibold flex items-center space-x-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
+                    <span>Target Target Preferred</span>
+                  </span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-white/5 text-xs text-left">
+                  {/* Row 1: Kd Binding Affinity */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">Kd (Affinity)</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Lower dissociation improves dock</span>
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.binding_affinity_kd !== null && compareCandB.binding_affinity_kd !== null && compareCandA.binding_affinity_kd < compareCandB.binding_affinity_kd ? 'text-emerald-400' : 'text-slate-400'}>
+                        {compareCandA.binding_affinity_kd ? `${compareCandA.binding_affinity_kd.toFixed(1)} nM` : 'Pending'}
+                      </span>
+                      {compareCandA.binding_affinity_kd !== null && compareCandB.binding_affinity_kd !== null && compareCandA.binding_affinity_kd < compareCandB.binding_affinity_kd && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.binding_affinity_kd !== null && compareCandB.binding_affinity_kd !== null && compareCandB.binding_affinity_kd < compareCandA.binding_affinity_kd ? 'text-emerald-400' : 'text-slate-400'}>
+                        {compareCandB.binding_affinity_kd ? `${compareCandB.binding_affinity_kd.toFixed(1)} nM` : 'Pending'}
+                      </span>
+                      {compareCandA.binding_affinity_kd !== null && compareCandB.binding_affinity_kd !== null && compareCandB.binding_affinity_kd < compareCandA.binding_affinity_kd && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Row 2: BBB Permeability */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">BBB Permeability</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Chamber translocation percentage</span>
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate !== null && compareCandA.bbb_permeability_rate > compareCandB.bbb_permeability_rate ? 'text-emerald-400' : 'text-slate-400'}>
+                        {compareCandA.bbb_permeability_rate ? `${compareCandA.bbb_permeability_rate.toFixed(1)}%` : '0%'}
+                      </span>
+                      {compareCandA.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate !== null && compareCandA.bbb_permeability_rate > compareCandB.bbb_permeability_rate && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate > compareCandA.bbb_permeability_rate ? 'text-emerald-400' : 'text-slate-400'}>
+                        {compareCandB.bbb_permeability_rate ? `${compareCandB.bbb_permeability_rate.toFixed(1)}%` : '0%'}
+                      </span>
+                      {compareCandA.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate !== null && compareCandB.bbb_permeability_rate > compareCandA.bbb_permeability_rate && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Row 3: In Vivo Efficacy */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">In Vivo Efficacy</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Simulated tissue therapeutic potential</span>
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.in_vivo_efficacy !== undefined && compareCandA.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy !== undefined && compareCandB.in_vivo_efficacy !== null && compareCandA.in_vivo_efficacy > compareCandB.in_vivo_efficacy ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {compareCandA.in_vivo_efficacy !== undefined && compareCandA.in_vivo_efficacy !== null ? `${compareCandA.in_vivo_efficacy}%` : 'Pending'}
+                      </span>
+                      {compareCandA.in_vivo_efficacy !== undefined && compareCandA.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy !== undefined && compareCandB.in_vivo_efficacy !== null && compareCandA.in_vivo_efficacy > compareCandB.in_vivo_efficacy && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={compareCandA.in_vivo_efficacy !== undefined && compareCandA.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy !== undefined && compareCandB.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy > compareCandA.in_vivo_efficacy ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {compareCandB.in_vivo_efficacy !== undefined && compareCandB.in_vivo_efficacy !== null ? `${compareCandB.in_vivo_efficacy}%` : 'Pending'}
+                      </span>
+                      {compareCandA.in_vivo_efficacy !== undefined && compareCandA.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy !== undefined && compareCandB.in_vivo_efficacy !== null && compareCandB.in_vivo_efficacy > compareCandA.in_vivo_efficacy && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Row 4: Net Charge */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">Estimated Net Charge</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Electrostatic cellular property</span>
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {compareCandA.charge > 0 ? `+${compareCandA.charge}` : compareCandA.charge}
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {compareCandB.charge > 0 ? `+${compareCandB.charge}` : compareCandB.charge}
+                    </div>
+                  </div>
+
+                  {/* Row 5: Molecular Weight */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">Molecular Mass</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Mass in Daltons</span>
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {compareCandA.molWeight} Da
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {compareCandB.molWeight} Da
+                    </div>
+                  </div>
+
+                  {/* Row 6: Hydrophobicity */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">Hydrophobicity</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Residue partition value</span>
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {(compareCandA.hydrophobicity * 100).toFixed(0)}%
+                    </div>
+                    <div className="col-span-4 font-semibold text-slate-300">
+                      {(compareCandB.hydrophobicity * 100).toFixed(0)}%
+                    </div>
+                  </div>
+
+                  {/* Row 7: Delivery Vehicle */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-bold text-slate-300 text-[10px]">Conjugated Vehicle</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Crossing mechanism details</span>
+                    </div>
+                    <div className="col-span-4 font-mono font-medium text-slate-350 text-[10px]">
+                      {compareCandA.delivery_vehicle_type}
+                    </div>
+                    <div className="col-span-4 font-mono font-medium text-slate-350 text-[10px]">
+                      {compareCandB.delivery_vehicle_type}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Analytical advice footer inside comparative box */}
+                <div className="bg-[#0A0B0E] p-3 text-left border-t border-white/5 font-mono text-[8.5px] leading-relaxed text-slate-500 flex items-start space-x-2 shrink-0">
+                  <Info size={11} className="text-emerald-400 mt-0.5 shrink-0" />
+                  <span>
+                    Alignment comparison isolates folding affinity differentials. Selected sequences show different charge gradients which dictate crossing rates of brain tight junctions during translocation.
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : activeRightTab === 'alphafold' ? (
+          /* ALPHAFOLD PREDICTION VIEW */
+          <div className="flex-1 overflow-y-auto p-5 space-y-4 flex flex-col min-h-0 bg-[#0A0B0E]/20 font-sans text-left">
+            <div className="bg-[#121419] p-5 rounded-lg border border-blue-500/20 shadow-xl relative overflow-hidden">
+              <div className="absolute -top-10 -right-10 w-40 h-40 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+              <div className="relative z-10 flex flex-col space-y-4">
+                <div className="flex items-center space-x-3">
+                  <Database size={24} className="text-blue-400" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-200 tracking-tight">AlphaFold-3 Structural Inference</h3>
+                    <p className="text-[10px] text-slate-400 font-mono mt-1 leading-relaxed">
+                      Connects virtual sequences to highly accurate 3D protein structure predictions.
+                      <br/>Powered by Google DeepMind's AlphaFold.
+                    </p>
+                  </div>
+                </div>
+                
+                <div className="bg-[#0A0B0E] p-4 rounded border border-white/5 font-mono text-[9px] text-slate-350 leading-relaxed max-w-2xl">
+                  {selectedCandidate ? (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <strong className="text-slate-500 tracking-wider">SEQUENCE PREPARATION</strong>
+                          <div className="mt-1 font-bold text-emerald-450 tracking-wider bg-emerald-500/5 px-2 py-1 border border-emerald-500/10 rounded inline-block">
+                            {selectedCandidate.sequence}
+                          </div>
+                        </div>
+                        <div>
+                          <strong className="text-slate-500 tracking-wider">TARGET</strong>
+                          <div className="mt-1 text-slate-300">{params.targetReceptor}</div>
+                        </div>
+                      </div>
+                      
+                      <div className="flex items-center space-x-2 pt-2">
+                        <button 
+                          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-mono text-[10px] font-bold rounded cursor-pointer transition-colors border border-blue-400 inline-flex items-center space-x-2"
+                        >
+                          <CloudUpload size={12} className="text-blue-200" />
+                          <span>DISPATCH TO ALPHAFOLD CLUSTER</span>
+                        </button>
+                        <span className="text-[8px] text-slate-500 px-2">
+                          EST. TIME: 4-6 SECONDS
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center py-6 text-slate-500 italic">
+                      Please select a peptide candidate from the registry to initiate structural folding.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            
+            {selectedCandidate && (
+              <div className="bg-[#121419] p-4 rounded-lg border border-white/5 shadow-xl relative mt-2">
+                <div className="flex justify-between items-center mb-3">
+                  <span className="text-[9px] font-mono font-bold text-slate-500 tracking-wider">PRELIMINARY CONFORMATION MODEL</span>
+                  <div className="flex space-x-2 items-center">
+                    <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse shadow-[0_0_5px_#22c55e]"></span>
+                    <span className="text-[8px] font-mono text-green-400">pLDDT &gt; 90 (High Confidence)</span>
+                  </div>
+                </div>
+                <ThreeDModel sequence={selectedCandidate.sequence} isFolded={true} />
+              </div>
+            )}
+          </div>
+        ) : (
+          /* COHORT ANALYTICS & DISTRIBUTION CHART VIEW */
+          <div className="flex-1 overflow-y-auto p-5 space-y-4 flex flex-col min-h-0 bg-[#0A0B0E]/20">
+            
+            {/* Quick Summary Cards (Success rates, etc.) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0 font-sans">
+              <div className="bg-[#0A0B0E] p-3 rounded-lg border border-white/5 text-left">
+                <span className="text-[8px] font-mono text-slate-500 uppercase block">Total Library Size</span>
+                <span className="text-base font-mono font-bold text-slate-200 block mt-1 tracking-tight">
+                  {candidates.length}
+                </span>
+                <span className="text-[8px] font-sans text-slate-500 leading-none">Sequence trajectories</span>
+              </div>
+
+              <div className="bg-[#0A0B0E] p-3 rounded-lg border border-white/5 text-left">
+                <span className="text-[8px] font-mono text-slate-500 uppercase block">Average Efficacy</span>
+                <span className="text-base font-mono font-bold text-emerald-400 block mt-1 tracking-tight">
+                  {candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length > 0
+                    ? `${Math.round(candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).reduce((sum, c) => sum + (c.in_vivo_efficacy ?? 0), 0) / candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length)}%`
+                    : 'Pending'
+                  }
+                </span>
+                <span className="text-[8px] font-sans text-slate-500 leading-none">In vivo therapeutic average</span>
+              </div>
+
+              <div className="bg-[#0A0B0E] p-3 rounded-lg border border-white/5 text-left">
+                <span className="text-[8px] font-mono text-slate-500 uppercase block">Max Efficacy</span>
+                <span className="text-base font-mono font-bold text-emerald-350 block mt-1 tracking-tight">
+                  {candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length > 0
+                    ? `${Math.max(...candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).map(c => c.in_vivo_efficacy ?? 0))}%`
+                    : 'Pending'
+                  }
+                </span>
+                <span className="text-[8px] font-sans text-slate-500 leading-none">Top performing asset</span>
+              </div>
+
+              <div className="bg-[#0A0B0E] p-3 rounded-lg border border-emerald-500/15 text-left relative overflow-hidden">
+                <span className="text-[8px] font-mono text-emerald-400 font-semibold uppercase block">Lead Success Rate</span>
+                <span className="text-base font-mono font-bold text-emerald-450 block mt-1 tracking-tight">
+                  {candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length > 0
+                    ? `${Math.round((candidates.filter(c => (c.in_vivo_efficacy ?? 0) >= 60).length / candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length) * 100)}%`
+                    : '0%'
+                  }
+                </span>
+                <span className="text-[8px] font-sans text-slate-500 leading-none">Efficacy score &ge; 60%</span>
+              </div>
+            </div>
+
+            {/* Main Bar Chart Container */}
+            <div className="bg-[#0A0B0E] border border-white/5 rounded-xl p-4 flex flex-col justify-between min-h-0 text-left">
+              <div className="flex items-center justify-between mb-3 shrink-0">
+                <div className="flex items-center space-x-2">
+                  <BarChart2 size={15} className="text-emerald-400" />
+                  <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider font-mono">Therapeutic Efficacy Distribution (In Vivo)</span>
+                </div>
+                <div className="flex items-center space-x-1 bg-white/5 px-2 py-0.5 rounded text-[8px] font-mono text-slate-400">
+                  <Award size={10} className="text-emerald-400" />
+                  <span>PREDICTIVE COHORT LEVEL</span>
+                </div>
+              </div>
+
+              {candidates.filter(c => c.in_vivo_efficacy !== undefined).length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-slate-500 border border-dashed border-white/5 rounded-lg">
+                  <BarChart2 size={36} className="text-slate-600 mb-2 animate-bounce" />
+                  <span className="text-xs font-mono font-semibold text-slate-400">Distribution Chart Dormant</span>
+                  <p className="text-[10px] font-mono text-slate-500 max-w-[280px] leading-normal mt-1">
+                    No active preclinical analysis data. Launch the generator and bio-bypass simulation controls to populate predictive efficacy scores.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex-1 w-full min-h-0 flex flex-col justify-end">
+                  <div className="w-full h-[220px]">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <RechartsBarChart
+                        data={(() => {
+                          const activeBins = [
+                            { name: '0-20%', rangeText: 'Negative / Poor (0-20%)', count: 0 },
+                            { name: '21-40%', rangeText: 'Weak / Marginal (21-40%)', count: 0 },
+                            { name: '41-60%', rangeText: 'Moderate (41-60%)', count: 0 },
+                            { name: '61-80%', rangeText: 'High Efficacy (61-80%)', count: 0 },
+                            { name: '81-100%', rangeText: 'Lead Optimize (81-100%)', count: 0 },
+                          ];
+                          candidates.forEach(c => {
+                            if (c.in_vivo_efficacy === undefined || c.in_vivo_efficacy === null) {
+                              activeBins[0].count++;
+                            } else {
+                              const v = c.in_vivo_efficacy as number;
+                              if (v <= 20) activeBins[0].count++;
+                              else if (v <= 40) activeBins[1].count++;
+                              else if (v <= 60) activeBins[2].count++;
+                              else if (v <= 80) activeBins[3].count++;
+                              else activeBins[4].count++;
+                            }
+                          });
+                          return activeBins;
+                        })()}
+                        margin={{ top: 10, right: 10, left: -25, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1F2937" vertical={false} />
+                        <XAxis 
+                          dataKey="name" 
+                          stroke="#6B7280" 
+                          fontSize={9} 
+                          tickLine={false}
+                          axisLine={false}
+                          fontFamily="monospace"
+                        />
+                        <YAxis 
+                          stroke="#6B7280" 
+                          fontSize={9} 
+                          tickLine={false}
+                          axisLine={false}
+                          fontFamily="monospace"
+                          allowDecimals={false}
+                        />
+                        <Tooltip
+                          cursor={{ fill: 'rgba(255, 255, 255, 0.05)', radius: 4 }}
+                          content={({ active, payload }) => {
+                            if (active && payload && payload.length) {
+                              const data = payload[0].payload;
+                              return (
+                                <div className="bg-[#0D0F12] border border-white/10 px-3 py-2 rounded shadow-xl text-left font-mono text-[10px]">
+                                  <div className="font-bold text-white mb-1 uppercase tracking-wide">{data.rangeText}</div>
+                                  <div className="text-emerald-400">
+                                    Peptides Found: <span className="font-bold text-white text-xs">{data.count}</span> ({Math.round((data.count / candidates.length) * 100)}%)
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return null;
+                          }}
+                        />
+                        <Bar dataKey="count" shape={<MotionBarShape />}>
+                          {
+                            [
+                              '#ef4444', // 0-20
+                              '#f59e0b', // 21-40
+                              '#3b82f6', // 41-60
+                              '#34d399', // 61-80
+                              '#10b981', // 81-100
+                            ].map((col, index) => (
+                              <Cell key={`cell-${index}`} fill={col} opacity={0.88} />
+                            ))
+                          }
+                        </Bar>
+                      </RechartsBarChart>
+                    </ResponsiveContainer>
+                  </div>
+                  
+                  {/* Explanatory subtitle */}
+                  <div className="border-t border-white/5 pt-2.5 mt-2 text-left font-mono text-[8px] text-slate-500 flex items-start gap-1.5 leading-normal shrink-0 font-sans">
+                    <Info size={11} className="text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      The efficacy partition maps affinity scores to biological permeability profiles. Scores above <b>60%</b> signify successful brain concentration and high target engagement ideal for lead progression.
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Structure-Activity Heatmap Container */}
+            <div className="bg-[#0A0B0E] border border-white/5 rounded-xl p-4 flex flex-col space-y-3 text-left">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-2">
+                  <TrendingUp size={15} className="text-emerald-400" />
+                  <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider font-mono">
+                    Structure-Activity Distribution Heatmap
+                  </span>
+                </div>
+                <span className="text-[8px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded">
+                  EFFICACY vs MOLECULAR MASS
+                </span>
+              </div>
+
+              {candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length === 0 ? (
+                <div className="flex flex-col items-center justify-center p-6 text-slate-500 border border-dashed border-white/5 rounded-lg text-center font-mono">
+                  <TrendingUp size={28} className="text-slate-600 mb-1" />
+                  <span className="text-xs font-medium text-slate-400">Heatmap Offline</span>
+                  <p className="text-[10px] text-slate-500 max-w-[280px] leading-normal mt-1">
+                    Launch the computational simulation tool to model bio-bypass characteristics and compute candidates' efficacy parameters.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3 font-mono">
+                  {/* Heatmap Grid Layout */}
+                  <div className="grid grid-cols-6 gap-1.5 text-center text-[9px]">
+                    {/* Top Left corner empty label */}
+                    <div className="flex items-center justify-end pr-1 text-slate-500 font-bold leading-none text-right">
+                      Eff \ MW
+                    </div>
+                    {/* MW Headers */}
+                    {mwBins.map((bin, idx) => (
+                      <div key={idx} className="py-1 text-slate-450 font-bold border-b border-white/5">
+                        {bin.label}
+                      </div>
+                    ))}
+
+                    {/* Matrix Rows */}
+                    {effBins.map((effBin, effIdx) => {
+                      return (
+                        <React.Fragment key={effIdx}>
+                          {/* Y-axis Label */}
+                          <div className="flex items-center justify-end pr-1 font-bold text-slate-450 text-right leading-none">
+                            {effBin.label}
+                          </div>
+
+                          {/* 5 matrix cells */}
+                          {mwBins.map((mwBin, mwIdx) => {
+                            const cell = grid[effIdx][mwIdx];
+                            const isOptimal = (mwIdx >= 0 && mwIdx <= 2) && (effIdx >= 0 && effIdx <= 1);
+                            const count = cell.count;
+                            const opacity = maxCount > 0 ? count / maxCount : 0;
+                            
+                            // cells color
+                            const cellBg = count > 0 
+                              ? `rgba(16, 185, 129, ${0.15 + 0.75 * opacity})` 
+                              : 'rgba(255, 255, 255, 0.02)';
+                            const cellText = count > 0 ? 'text-white' : 'text-slate-650';
+                            
+                            return (
+                              <div
+                                key={mwIdx}
+                                onMouseEnter={() => setHoveredCell({
+                                  mw: mwBin.label,
+                                  eff: effBin.label,
+                                  candidates: cell.candidates
+                                })}
+                                onMouseLeave={() => setHoveredCell(null)}
+                                className={`h-9 flex flex-col items-center justify-center rounded transition-all cursor-pointer relative ${cellText} ${
+                                  isOptimal 
+                                    ? 'border border-dashed border-emerald-450/40 shadow-[inset_0_0_4px_rgba(52,211,153,0.12)] hover:border-emerald-400' 
+                                    : 'border border-transparent hover:border-white/10'
+                                }`}
+                                style={{ backgroundColor: cellBg }}
+                              >
+                                <span className="font-bold text-[11px] leading-none">{count}</span>
+                                {isOptimal && count > 0 && (
+                                  <div className="absolute top-0.5 right-0.5 w-1 h-1 bg-amber-400 rounded-full" title="Target Sweet Spot" />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+
+                  {/* Interactive details section */}
+                  <div className="min-h-[46px] bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-[9px] flex flex-col justify-center">
+                    {hoveredCell ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300 font-bold">
+                            Region: <span className="text-emerald-400">{hoveredCell.mw} Da</span> MW \ <span className="text-emerald-400">{hoveredCell.eff}</span> Efficacy
+                          </span>
+                          <span className="text-slate-500 font-semibold uppercase text-[8px]">Freq: {hoveredCell.candidates.length} peptides</span>
+                        </div>
+                        <div className="text-slate-450 text-[8px] truncate leading-normal">
+                          {hoveredCell.candidates.length > 0 
+                            ? `Peptides: ${hoveredCell.candidates.map(c => c.sequence).join(', ')}` 
+                            : 'No candidates modeled in this physical bracket.'}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-slate-500 text-[8px]">
+                        <div className="flex items-center space-x-1">
+                          <div className="w-2.5 h-2.5 rounded bg-amber-400/10 border border-dashed border-emerald-400/50 relative flex items-center justify-center shrink-0">
+                            <div className="w-1 h-1 bg-amber-400 rounded-full" />
+                          </div>
+                          <span>Dashed frame tracks the <b>Therapeutic Sweet Spot</b> (Low Mass &gt;60% Simulated Efficacy)</span>
+                        </div>
+                        <span className="text-[7.5px] uppercase">Hover cells for detail</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Tips about virtual target */}
+            <div className="bg-[#0A0B0E] border border-white/5 rounded-xl p-3 flex items-center justify-between gap-4 font-mono text-[9px] text-left shrink-0">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-1.5 bg-emerald-950/25 rounded border border-emerald-900/20 text-emerald-400 animate-pulse">
+                  <TrendingUp size={11} />
+                </div>
+                <div className="flex flex-col text-left">
+                  <span className="text-slate-250 font-semibold uppercase">DESIGN PARAMETERS SUMMARY</span>
+                  <span className="text-slate-500">Therapeutic goal: Penetrate blood-brain barrier and dock onto {params.targetReceptor.split(' (')[0]}.</span>
+                </div>
+              </div>
+              <div className="text-right text-slate-500 hidden sm:block">
+                <span>ACTIVE EXPERIMENT PROTOCOL</span>
+              </div>
+            </div>
+
+          </div>
+        )}
+      </div>
+
+    </div>
+  );
+};
