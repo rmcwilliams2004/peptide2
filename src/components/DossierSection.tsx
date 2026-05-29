@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { PeptideCandidate, PipelineParams, AuraProject, ChatMessage } from '../types';
 import { User } from 'firebase/auth';
 import { exportPipelineReport, exportSinglePeptideDossier, exportAllLeadsZip } from '../lib/googleDriveService';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
 import { 
   Search, 
   Brain, 
@@ -20,7 +22,10 @@ import {
   Lock,
   Check,
   ClipboardList,
-  Database
+  Database,
+  Mic,
+  Volume2,
+  Download
 } from 'lucide-react';
 import { 
   BarChart as RechartsBarChart, 
@@ -151,11 +156,36 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const [isSavingDossierDrive, setIsSavingDossierDrive] = useState(false);
   const [driveDossierSuccessUrl, setDriveDossierSuccessUrl] = useState<string | null>(null);
   const [driveDossierError, setDriveDossierError] = useState<string | null>(null);
+  
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   useEffect(() => {
     setDriveDossierSuccessUrl(null);
     setDriveDossierError(null);
   }, [selectedId]);
+
+  const handleDownloadPdf = async () => {
+    if (!selectedId || !selectedCandidate) return;
+    try {
+      setIsDownloadingPdf(true);
+      const element = document.getElementById('candidate-dossier-content');
+      if (!element) return;
+      
+      const canvas = await html2canvas(element, { scale: 2 });
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'px',
+        format: [canvas.width, canvas.height]
+      });
+      pdf.addImage(imgData, 'PNG', 0, 0, canvas.width, canvas.height);
+      pdf.save(`Peptide_Dossier_${selectedCandidate?.sequence || selectedId}.pdf`);
+    } catch(err) {
+      console.error(err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
 
   const handleSavePoolToDrive = async () => {
     if (!token) {
@@ -273,6 +303,51 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const chatLog = activeProject ? activeProject.transcript_history : fallbackChatLog[0];
   const setFallbackChatLog = fallbackChatLog[1];
   const [isSendingChat, setIsSendingChat] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+  const synthRef = useRef<any>(window.speechSynthesis);
+
+  const toggleVoiceListening = () => {
+    if (isListening) {
+      if (recognitionRef.current) recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert("Voice interface is not supported in this browser environment.");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognitionRef.current = recognition;
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => setIsListening(true);
+    
+    recognition.onresult = (event: any) => {
+      const transcript = event.results[0][0].transcript;
+      setChatInput(transcript);
+      setTimeout(() => {
+        const form = document.getElementById('chat-input-form2') as HTMLFormElement;
+        if (form) form.requestSubmit();
+      }, 300);
+    };
+
+    recognition.onerror = (event: any) => {
+      console.error("Speech recognition error", event.error);
+      setIsListening(false);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognition.start();
+  };
 
   // Active candidate object lookup
   const selectedCandidate = candidates.find(c => c.id === selectedId) || null;
@@ -462,6 +537,14 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
         onProjectChatUpdate(aiChat);
       } else {
         setFallbackChatLog(prev => [...prev, aiChat]);
+      }
+      
+      if (synthRef.current) {
+        synthRef.current.cancel();
+        const utterance = new SpeechSynthesisUtterance(data.output);
+        utterance.rate = 1.05;
+        utterance.pitch = 0.95;
+        synthRef.current.speak(utterance);
       }
     } catch (err: any) {
       console.error(err);
@@ -1059,6 +1142,20 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                 </button>
 
                 <button
+                  onClick={handleDownloadPdf}
+                  disabled={isDownloadingPdf}
+                  className="flex items-center space-x-1.5 bg-[#1E293B] hover:bg-[#334155] text-slate-300 font-mono text-[10px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all uppercase tracking-wider font-semibold"
+                  title="Download Dossier as PDF"
+                >
+                  {isDownloadingPdf ? (
+                    <RefreshCw size={11} className="animate-spin text-slate-400" />
+                  ) : (
+                    <Download size={11} className="text-slate-400" />
+                  )}
+                  <span>{isDownloadingPdf ? 'Downloading...' : 'PDF'}</span>
+                </button>
+
+                <button
                   onClick={handleSaveDossierToDrive}
                   disabled={isSavingDossierDrive}
                   className={`flex items-center space-x-1.5 ${
@@ -1082,7 +1179,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
             </div>
 
             {/* Dossier Content - divided into detailed stats & interactive brief */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4 min-h-0">
+            <div id="candidate-dossier-content" className="flex-1 overflow-y-auto p-5 space-y-4 min-h-0 bg-[#0A0B0E]/20">
               
               {driveDossierSuccessUrl && (
                 <div className="bg-emerald-950/25 border border-emerald-900/30 rounded-lg p-2.5 flex items-center justify-between text-[10px] font-mono text-left animate-fade-in select-text">
@@ -1244,56 +1341,68 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
 
               {/* Chat sub-panel */}
               {researchBrief && (
-                <div className="border border-white/5 bg-[#08090C]/60 rounded-xl overflow-hidden flex flex-col min-h-[140px]" id="chat-assistance-panel">
-                  <div className="bg-[#14171C]/80 px-4 py-2 border-b border-white/10 text-left text-[9px] font-mono text-slate-400">
+                <div className="border border-slate-200 bg-white rounded-xl overflow-hidden flex flex-col min-h-[140px] shadow-sm" id="chat-assistance-panel">
+                  <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 text-left text-[9px] font-sans font-semibold text-slate-500">
                     🧑‍🔬 INTERACTIVE Q&A HELPER (ASK ABOUT THIS PEPTIDE)
                   </div>
                   
                   {/* Chat messages */}
-                  <div className="p-3 flex-1 overflow-y-auto max-h-[170px] space-y-2 text-left text-[11px] font-mono leading-relaxed custom-scrollbar">
+                  <div className="p-3 flex-1 overflow-y-auto max-h-[170px] space-y-3 text-left text-[11px] font-sans leading-relaxed custom-scrollbar">
                     {chatLog.map((chat, idx) => (
                       <div 
                         key={idx} 
-                        className={`p-2.5 rounded-lg border leading-relaxed flex flex-col ${
+                        className={`p-3 rounded-xl border leading-relaxed flex flex-col shadow-sm ${
                           chat.sender === 'user' 
-                            ? 'bg-[#14171C] border-white/5 text-slate-300 self-end ml-4' 
-                            : 'bg-emerald-950/15 border-emerald-900/20 text-emerald-200 mr-4 whitespace-pre-wrap select-text'
+                            ? 'bg-slate-50 border-slate-200 text-slate-700 self-end ml-8 rounded-tr-sm' 
+                            : 'bg-sky-50 border-sky-100 text-sky-900 mr-8 whitespace-pre-wrap select-text rounded-tl-sm'
                         }`}
                       >
-                        <strong className="block text-[8px] tracking-wide text-slate-500 font-bold uppercase mb-1.5 leading-none">
+                        <strong className="block text-[8px] tracking-wide text-slate-400 font-bold uppercase mb-1.5 leading-none">
                           {chat.sender === 'user' ? 'PRINCIPAL SCIENTIST' : 'AI NEURO-SCHOLAR'}
                         </strong>
                         <span className="font-sans text-[11px] font-normal leading-relaxed">{chat.text}</span>
                       </div>
                     ))}
                     {isSendingChat && (
-                      <div className="flex items-center space-x-1.5 text-slate-500 italic px-2 animate-pulse mt-1" id="typing-loader">
-                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce"></span>
-                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce delay-100"></span>
-                        <span className="w-1 h-1 rounded-full bg-emerald-500 block animate-bounce delay-200"></span>
-                        <span className="text-[10px]">Scholar synthesizing molecular parameters...</span>
+                      <div className="flex items-center space-x-1.5 text-slate-400 italic px-2 animate-pulse mt-1" id="typing-loader">
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-500 block animate-bounce"></span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-500 block animate-bounce delay-100"></span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-500 block animate-bounce delay-200"></span>
+                        <span className="text-[10px] text-slate-500 font-sans">Scholar synthesizing molecular parameters...</span>
                       </div>
                     )}
                   </div>
 
                   {/* Input form */}
-                  <form onSubmit={handleSendChat} className="border-t border-white/5 p-2 flex bg-[#14171C]/30" id="chat-input-form2">
+                  <form onSubmit={handleSendChat} className="border-t border-slate-200 p-2 flex bg-slate-50 items-center" id="chat-input-form2">
+                    <button
+                      type="button"
+                      onClick={toggleVoiceListening}
+                      className={`mr-2 p-2 rounded-xl flex items-center justify-center transition-all shadow-sm ${
+                        isListening 
+                          ? 'bg-rose-50 border border-rose-200 text-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.1)] animate-pulse' 
+                          : 'bg-white border border-slate-200 text-slate-500 hover:text-sky-600 hover:border-sky-200'
+                      }`}
+                      title="Voice Interface"
+                    >
+                      {isListening ? <Mic size={14} /> : <Volume2 size={14} />}
+                    </button>
                     <input
                       type="text"
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
                       disabled={isSendingChat}
                       placeholder="Ask about serum stability, selective targets, or cyclization..."
-                      className="flex-1 bg-[#0A0B0E] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-emerald-500 font-mono"
+                      className="flex-1 bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-sans text-slate-800 placeholder-slate-400 focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500 transition-shadow shadow-inner"
                       id="scholar-chat-input2"
                     />
                     <button
                       type="submit"
                       disabled={isSendingChat || !chatInput.trim()}
-                      className="ml-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg p-2 border border-emerald-500 disabled:opacity-50 transition-colors flex items-center justify-center cursor-pointer"
+                      className="ml-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl p-2.5 border border-transparent disabled:opacity-50 transition-colors flex items-center justify-center cursor-pointer shadow-sm"
                       id="scholar-send-btn2"
                     >
-                      <Send size={12} />
+                      <Send size={14} />
                     </button>
                   </form>
                 </div>
