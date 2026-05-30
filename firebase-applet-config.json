@@ -1,1 +1,9 @@
-{}
+{
+  "projectId": "synapseforde",
+  "appId": "1:1049811039923:web:16e0d952afa09286bae2c6",
+  "apiKey": "AIzaSyDKf5qWBlQ3HAYZVJJdIgKMCTqx7abE_cg",
+  "authDomain": "synapseforde.firebaseapp.com",
+  "storageBucket": "synapseforde.firebasestorage.app",
+  "messagingSenderId": "1049811039923",
+  "measurementId": ""
+}

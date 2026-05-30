@@ -47,7 +47,7 @@ export function sanitizeSequence(sequence: string): string {
  * Sums the exact monoisotopic weights of the constituent amino acids,
  * subtracting 18.015 Da per peptide bond to account for condensation water loss.
  */
-export function calculateMolecularMass(sequence: string): number {
+export function calculateMolecularMass(sequence: string, isCyclized?: boolean): number {
   const cleanSeq = sanitizeSequence(sequence);
   if (!cleanSeq) return 0;
   
@@ -56,7 +56,7 @@ export function calculateMolecularMass(sequence: string): number {
     totalMass += MONOISOTOPIC_WEIGHTS[aa.toUpperCase()] || 110.0;
   }
   
-  const peptideBonds = cleanSeq.length - 1;
+  const peptideBonds = cleanSeq.length - 1 + (isCyclized ? 1 : 0);
   const condensationWaterLoss = peptideBonds > 0 ? peptideBonds * 18.015 : 0;
   
   return parseFloat((totalMass - condensationWaterLoss).toFixed(3));

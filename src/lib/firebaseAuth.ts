@@ -1,10 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export let isMockAuth = false;
 let app: any = null;
 export let auth: any = null;
+export let db: any = null;
 
 // Determine if Firebase configuration is missing, empty, or contains mock placeholder values
 const configAny = firebaseConfig as any;
@@ -23,6 +25,7 @@ if (isConfigInvalid) {
   try {
     app = getApps().length === 0 ? initializeApp(configAny) : getApp();
     auth = getAuth(app);
+    db = configAny.firestoreDatabaseId ? getFirestore(app, configAny.firestoreDatabaseId) : getFirestore(app);
   } catch (error: any) {
     console.error("[Firebase Guard] Initialization exception bypassed:", error.message || error);
     isMockAuth = true;

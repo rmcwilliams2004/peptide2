@@ -17,6 +17,8 @@ export interface AuraProject {
   project_name: string;
   date_created: string;
   date_modified: string;
+  owner_id?: string;
+  is_archived?: boolean;
   transcript_history: ChatMessage[];
   saved_pdb_structures: Record<string, string>;
   peptide_notes?: Record<string, string>;
@@ -38,6 +40,7 @@ export interface PeptideCandidate {
   hydrophobicity: number; // Percent hydrophobic residues
   molWeight: number;      // Approximate molecular weight in Daltons
   in_vivo_efficacy?: number | null; // Simulated in vivo efficacy score (0-100)
+  isCyclized?: boolean;   // Whether the peptide is cyclized (head-to-tail condensation)
 }
 
 export type PipelineStage = 'idle' | 'generating' | 'alphafold' | 'engineering' | 'microfluidics' | 'completed';

@@ -28,7 +28,10 @@ import {
   MicOff,
   Volume2,
   Download,
-  Upload
+  Upload,
+  Activity,
+  MessageSquare,
+  Bookmark
 } from 'lucide-react';
 import { 
   BarChart as RechartsBarChart, 
@@ -219,7 +222,12 @@ export interface DossierSectionProps {
   onProjectChatUpdate?: (chat: ChatMessage) => void;
   onProjectNoteUpdate?: (peptideId: string, note: string) => void;
   onUpdateCandidateSequence?: (id: string, sequence: string) => void;
+  onToggleCyclization?: (id: string, isCyclized: boolean) => void;
   onAddCandidates?: (newCandidates: PeptideCandidate[]) => void;
+  pinnedIds?: string[];
+  onTogglePinCandidate?: (candidate: PeptideCandidate) => void;
+  membershipTier?: 'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab';
+  onUpgradePrompt?: () => void;
 }
 
 export const DossierSection: React.FC<DossierSectionProps> = ({
@@ -234,7 +242,12 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   onProjectChatUpdate,
   onProjectNoteUpdate,
   onUpdateCandidateSequence,
-  onAddCandidates
+  onToggleCyclization,
+  onAddCandidates,
+  pinnedIds = [],
+  onTogglePinCandidate,
+  membershipTier = 'Academic (Free)',
+  onUpgradePrompt
 }) => {
   const [filter, setFilter] = useState<'all' | 'passed_bbb' | 'failed_bbb' | 'sorted_out'>('all');
   const [search, setSearch] = useState('');
@@ -247,7 +260,39 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const [activeRightTab, setActiveRightTab] = useState<'dossier' | 'analytics' | 'comparison' | 'alphafold'>('analytics');
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [hoveredCell, setHoveredCell] = useState<{ mw: string, eff: string, candidates: PeptideCandidate[] } | null>(null);
+  const [heatmapFilter, setHeatmapFilter] = useState<'all' | 'lead'>('all');
   const [activeResidueIndex, setActiveResidueIndex] = useState<number | null>(null);
+
+  // Private Candidate Comments & Manual Direct Sequence Inputs states
+  const [privateComment, setPrivateComment] = useState('');
+  const [privateAnalyticalNotes, setPrivateAnalyticalNotes] = useState('');
+  const [analyticalNotesSavedStatus, setAnalyticalNotesSavedStatus] = useState('');
+  const [manualInputSeq, setManualInputSeq] = useState('');
+  const [manualInputError, setManualInputError] = useState('');
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+
+  useEffect(() => {
+    if (selectedId) {
+      const persisted = localStorage.getItem(`private_comment_${selectedId}`);
+      setPrivateComment(persisted || '');
+      
+      const persistedAnalytical = localStorage.getItem(`private_analytical_notes_${selectedId}`);
+      setPrivateAnalyticalNotes(persistedAnalytical || '');
+      setAnalyticalNotesSavedStatus('');
+      
+      const cand = candidates.find(c => c.id === selectedId);
+      if (cand) {
+        setManualInputSeq(cand.sequence);
+      }
+      setManualInputError('');
+    } else {
+      setPrivateComment('');
+      setPrivateAnalyticalNotes('');
+      setAnalyticalNotesSavedStatus('');
+      setManualInputSeq('');
+      setManualInputError('');
+    }
+  }, [selectedId, candidates]);
 
   // High-throughput batch uploading states
   const [isBatchProcessing, setIsBatchProcessing] = useState(false);
@@ -581,6 +626,12 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
       
       if (parsedSequences.length === 0) {
         setBatchError("Could not extract any standard peptide sequence residues (A-Z) >= 4mer length.");
+        return;
+      }
+
+      if (membershipTier === 'Academic (Free)' && parsedSequences.length > 10) {
+        setShowUpgradeModal(true);
+        setBatchError(`Academic Tier Limiter: Cohort batches are capped at 10 rows. Your file contains ${parsedSequences.length} sequences.`);
         return;
       }
       
@@ -1087,6 +1138,23 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const chargeB = compareCandB ? calculateNetCharge(compareCandB.sequence) : 0;
   const gravyB = compareCandB ? calculateGravyHydrophobicity(compareCandB.sequence) : 0;
 
+  const compMPOScoreA = compareCandA ? calculateMPOScores({
+    kd: compareCandA.binding_affinity_kd,
+    mass: massA,
+    charge: chargeA,
+    bbb: compareCandA.bbb_permeability_rate,
+  }).cumulativeScore : 0;
+
+  const compMPOScoreB = compareCandB ? calculateMPOScores({
+    kd: compareCandB.binding_affinity_kd,
+    mass: massB,
+    charge: chargeB,
+    bbb: compareCandB.bbb_permeability_rate,
+  }).cumulativeScore : 0;
+
+  const highestMPOIsLeadA = compareCandA && compareCandB && compMPOScoreA > compMPOScoreB;
+  const highestMPOIsLeadB = compareCandA && compareCandB && compMPOScoreB > compMPOScoreA;
+
   const mwBins = [
     { label: '< 800', test: (mw: number) => mw < 800 },
     { label: '800-1k', test: (mw: number) => mw >= 800 && mw <= 1000 },
@@ -1108,6 +1176,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
       const matched = candidates.filter(c => {
         const effVal = c.in_vivo_efficacy;
         if (effVal === undefined || effVal === null) return false;
+        if (heatmapFilter === 'lead' && c.status !== 'passed_bbb') return false;
         return mwBin.test(c.molWeight) && effBin.test(effVal);
       });
       return {
@@ -1784,26 +1853,62 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   id={`candidate-btn-${c.id}`}
                 >
                   <div className="flex items-center justify-between w-full">
-                    <span className="font-mono text-xs font-semibold tracking-wider truncate max-w-[140px]">
-                      {c.sequence}
-                    </span>
+                    <div className="flex items-center space-x-1.5 min-w-0">
+                      <span className="font-mono text-xs font-semibold tracking-wider flex items-center flex-wrap gap-0">
+                        {c.originalSequence && c.originalSequence.length === c.sequence.length ? (
+                          c.sequence.split('').map((char, index) => {
+                            const isMutated = c.originalSequence[index] !== char;
+                            return (
+                              <span
+                                key={index}
+                                className={isMutated ? 'text-indigo-400 font-extrabold border-b border-indigo-400/50' : 'text-slate-350'}
+                                title={isMutated ? `Mutated: ${c.originalSequence[index]} ➔ ${char}` : 'Conserved residue'}
+                              >
+                                {char}
+                              </span>
+                            );
+                          })
+                        ) : (
+                          c.sequence
+                        )}
+                      </span>
+                      {c.isCyclized && (
+                        <span className="text-[7px] font-black bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 px-1 py-0.2 rounded font-mono uppercase tracking-tight shrink-0 animate-pulse" title="Cyclized Peptide">
+                          CYC
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center space-x-1.5 shrink-0">
-                      <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          id={`compare-check-${c.id}`}
-                          checked={isComparing}
-                          onChange={(e) => {
-                            toggleCompare(c.id);
-                          }}
-                          className="w-3 h-3 rounded text-emerald-500 bg-black/40 border-white/10 accent-emerald-500 focus:ring-0 cursor-pointer"
-                        />
-                        <label 
-                          htmlFor={`compare-check-${c.id}`} 
-                          className={`text-[8px] font-mono select-none cursor-pointer ${isComparing ? 'text-emerald-400 font-bold' : 'text-slate-500 hover:text-slate-350'}`}
-                        >
-                          Comp
-                        </label>
+                      <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
+                        {onTogglePinCandidate && (
+                          <button
+                            onClick={() => onTogglePinCandidate(c)}
+                            className="p-0.5 hover:scale-110 transition-transform cursor-pointer"
+                            title={pinnedIds.includes(c.id) ? "Unpin sequence from profile vault" : "Pin sequence to profile vault"}
+                          >
+                            <Bookmark 
+                              size={11} 
+                              className={pinnedIds.includes(c.id) ? "text-indigo-400 fill-indigo-400" : "text-slate-500 hover:text-slate-400"} 
+                            />
+                          </button>
+                        )}
+                        <div className="flex items-center space-x-1">
+                          <input
+                            type="checkbox"
+                            id={`compare-check-${c.id}`}
+                            checked={isComparing}
+                            onChange={(e) => {
+                              toggleCompare(c.id);
+                            }}
+                            className="w-3 h-3 rounded text-emerald-500 bg-black/40 border-white/10 accent-emerald-500 focus:ring-0 cursor-pointer"
+                          />
+                          <label 
+                            htmlFor={`compare-check-${c.id}`} 
+                            className={`text-[8px] font-mono select-none cursor-pointer ${isComparing ? 'text-emerald-400 font-bold' : 'text-slate-500 hover:text-slate-350'}`}
+                          >
+                            Comp
+                          </label>
+                        </div>
                       </div>
                       <span className={`text-[8px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded ${badgeColor}`}>
                         {badgeLabel}
@@ -1941,6 +2046,21 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
 
               {/* Action columns group */}
               <div className="flex items-center space-x-2 shrink-0">
+                {onTogglePinCandidate && (
+                  <button
+                    onClick={() => onTogglePinCandidate(selectedCandidate)}
+                    className={`flex items-center space-x-1.5 ${
+                      pinnedIds.includes(selectedCandidate.id)
+                        ? 'bg-indigo-950 text-indigo-400 border border-indigo-800'
+                        : 'bg-[#1E293B] hover:bg-[#334155] border border-transparent text-slate-350'
+                    } font-mono text-[10px] px-2.5 py-1.5 rounded-lg cursor-pointer transition-all uppercase tracking-wider font-semibold`}
+                    title={pinnedIds.includes(selectedCandidate.id) ? "Sequence pinned to research vault" : "Pin sequence to personal profile vault"}
+                  >
+                    <Bookmark size={11} className={pinnedIds.includes(selectedCandidate.id) ? "fill-indigo-450 text-indigo-400" : "text-slate-400"} />
+                    <span>{pinnedIds.includes(selectedCandidate.id) ? 'PINNED' : 'PIN TO VAULT'}</span>
+                  </button>
+                )}
+
                 <button
                   onClick={() => generateBrief(selectedCandidate)}
                   disabled={isLoadingBrief}
@@ -2016,6 +2136,49 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   ⚠️ Drive Handshake Refused: {driveDossierError} (Ensure "Connect Drive" is authorized in the upper control bar)
                 </div>
               )}
+
+              {/* Cyclization Toggle Banner */}
+              <div className="bg-[#111318] border border-white/5 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-left font-mono">
+                <div className="space-y-0.5">
+                  <div className="flex items-center space-x-2">
+                    <Activity size={14} className="text-indigo-400" />
+                    <span className="text-[10px] font-bold text-slate-200 uppercase tracking-wider">Peptide Structural Constraints configuration</span>
+                    {selectedCandidate.isCyclized ? (
+                      <span className="bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest animate-pulse" id="cyclized-status-badge">
+                        Cyclized
+                      </span>
+                    ) : (
+                      <span className="bg-slate-800 text-slate-400 border border-white/5 px-2 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider">
+                        Linear Structure
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[8.5px] text-slate-500 font-sans leading-relaxed">
+                    Head-to-tail peptide cyclization forms an additional amide bond, reducing final molecular weight by <b className="text-emerald-450">-18.015 Da</b> (H₂O cleavage).
+                  </p>
+                </div>
+                
+                <div className="flex items-center space-x-2.5 bg-slate-900/60 p-1.5 px-3 rounded-lg border border-white/5 shrink-0">
+                  <span className="text-[9.5px] font-bold text-slate-400">Head-to-Tail Cyclization</span>
+                  <button
+                    onClick={() => {
+                      if (onToggleCyclization) {
+                        onToggleCyclization(selectedCandidate.id, !selectedCandidate.isCyclized);
+                      }
+                    }}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      selectedCandidate.isCyclized ? 'bg-indigo-500' : 'bg-slate-900'
+                    }`}
+                    id="cyclization-toggle-button"
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        selectedCandidate.isCyclized ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
               
               {/* Chemical specs dashboard */}
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -2107,6 +2270,227 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                     </div>
                   </div>
                   <span className="text-[8px] font-sans text-slate-500 leading-none mt-1">Net basic/acidic count</span>
+                </div>
+              </div>
+
+              {/* Sequence Alignment View Card */}
+              <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3 relative overflow-hidden">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
+                    Mutation Sequence Alignment Analyzer
+                  </span>
+                  <span className="text-[8px] font-mono text-indigo-400 uppercase bg-indigo-500/10 px-1.5 py-0.5 rounded">
+                    Generation vs. Engineered Output
+                  </span>
+                </div>
+                
+                <p className="text-[9.5px] text-slate-400 font-sans leading-relaxed">
+                  Comparing original template sequence of the candidate versus its current engineered mutations. Red-orange residues mark updated codons.
+                </p>
+
+                <div className="bg-[#12141C] p-3 rounded-lg border border-white/5 font-mono space-y-4">
+                  {/* Sequence Comparison Alignment Row */}
+                  <div className="grid grid-cols-12 gap-2 text-xs items-center">
+                    <div className="col-span-3 text-slate-500 text-[9.5px] uppercase font-bold text-left tracking-wider">
+                      Original Sequence
+                    </div>
+                    <div className="col-span-9 flex flex-wrap gap-1">
+                      {selectedCandidate.originalSequence ? (
+                        selectedCandidate.originalSequence.split('').map((char, index) => {
+                          const isMutated = selectedCandidate.sequence[index] !== char;
+                          return (
+                            <span
+                              key={`orig-${index}`}
+                              className={`px-1.5 py-1 text-[10px] font-bold font-mono rounded border ${
+                                isMutated
+                                  ? 'bg-amber-950/20 border-amber-600/40 text-amber-500/70 line-through'
+                                  : 'bg-white/5 border-white/5 text-slate-500'
+                              }`}
+                              title={`Original position ${index + 1}: ${char}`}
+                            >
+                              {char}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span className="text-slate-500 text-[9.5px]">No base templates preserved</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Alignment Matches row */}
+                  <div className="grid grid-cols-12 gap-2 text-xs items-center">
+                    <div className="col-span-3 text-slate-550 text-[9px] uppercase font-bold text-left tracking-wider">
+                      Alignment Match Path
+                    </div>
+                    <div className="col-span-9 flex flex-wrap gap-1 px-1">
+                      {selectedCandidate.sequence.split('').map((char, index) => {
+                        const originalChar = selectedCandidate.originalSequence?.[index];
+                        const isMutated = originalChar && originalChar !== char;
+                        return (
+                          <div
+                            key={`match-${index}`}
+                            className="w-[19px] flex justify-center text-[10px] text-slate-600 font-bold"
+                          >
+                            {isMutated ? '≠' : '|'}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Mutated/Engineered Output Row */}
+                  <div className="grid grid-cols-12 gap-2 text-xs items-center">
+                    <div className="col-span-3 text-slate-300 text-[9.5px] uppercase font-bold text-left tracking-wider">
+                      Optimized Lead
+                    </div>
+                    <div className="col-span-9 flex flex-wrap gap-1">
+                      {selectedCandidate.sequence.split('').map((char, index) => {
+                        const originalChar = selectedCandidate.originalSequence?.[index];
+                        const isMutated = originalChar && originalChar !== char;
+                        return (
+                          <span
+                            key={`curr-${index}`}
+                            className={`px-1.5 py-1 text-[10px] font-black font-mono rounded border ${
+                              isMutated
+                                ? 'bg-indigo-500/20 border-indigo-500 text-indigo-300 animate-pulse'
+                                : 'bg-emerald-950/20 border-emerald-800/45 text-emerald-400'
+                            }`}
+                            title={isMutated ? `Mutated codon ${originalChar} ➔ ${char} at position ${index+1}` : `Conserved codon ${char} at position ${index+1}`}
+                          >
+                            {char}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Specific Mutation Badges */}
+                {(() => {
+                  const mutations: { pos: number; from: string; to: string }[] = [];
+                  if (selectedCandidate.originalSequence) {
+                    selectedCandidate.sequence.split('').forEach((char, idx) => {
+                      const originalChar = selectedCandidate.originalSequence?.[idx];
+                      if (originalChar && originalChar !== char) {
+                        mutations.push({ pos: idx + 1, from: originalChar, to: char });
+                      }
+                    });
+                  }
+                  
+                  return mutations.length > 0 ? (
+                    <div className="flex flex-col space-y-1.5 bg-[#12141C]/30 p-2.5 rounded-lg border border-white/5">
+                      <span className="text-[8.5px] font-mono text-slate-400 font-bold uppercase tracking-wider">
+                        Identified Mutation Variances ({mutations.length}):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {mutations.map((m, idx) => (
+                          <span
+                            key={idx}
+                            className="bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 rounded px-2 py-0.5 text-[9px] font-mono font-bold tracking-tight shadow-sm flex items-center space-x-1"
+                          >
+                            <span className="text-[8px] text-indigo-450 font-black uppercase mr-1">Pos {m.pos}:</span>
+                            <span className="text-amber-500 line-through font-extrabold mr-0.5">{m.from}</span>
+                            <span className="text-slate-500 font-normal">➔</span>
+                            <span className="text-emerald-405 font-black">{m.to}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center space-x-2 bg-emerald-500/5 border border-emerald-500/10 rounded px-2.5 py-1.5 w-fit">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="text-[8.5px] font-mono text-emerald-400 font-bold uppercase tracking-wide">
+                        Pure Wildtype (No Sequence Variations)
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {/* Direct Sequence Mutation Editor with IUPAC validation */}
+                <div className="bg-[#12141C] p-3 rounded-lg border border-white/5 space-y-2 mt-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-mono font-extrabold text-slate-400 uppercase tracking-wider">
+                      Direct Sequence Mutation Editor (IUPAC Validation)
+                    </span>
+                    <span className="text-[8px] font-mono text-slate-500 select-none">
+                      Standard Peptide codes only
+                    </span>
+                  </div>
+                  
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-grow min-w-0">
+                      <input
+                        type="text"
+                        value={manualInputSeq}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          setManualInputSeq(val);
+                          // live validate strictly enforcing IUPAC amino acid codes
+                          const validPattern = /^[ARNDCQEGHILKMFPSTWYV]+$/;
+                          if (val && !validPattern.test(val)) {
+                            setManualInputError("Non-standard IUPAC characters detected. Only A, R, N, D, C, Q, E, G, H, I, L, K, M, F, P, S, T, W, Y, V codes are allowed.");
+                          } else {
+                            setManualInputError("");
+                          }
+                        }}
+                        placeholder="Enter full sequence string..."
+                        className={`w-full bg-[#0a0b0e] border rounded-lg p-2 text-xs text-slate-200 font-mono focus:outline-none transition-colors uppercase tracking-widest ${
+                          manualInputError ? 'border-red-500/50 focus:border-red-500' : 'border-white/10 focus:border-indigo-500/60'
+                        }`}
+                      />
+                      {manualInputError && (
+                        <div className="absolute z-[70] bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-3 py-2 bg-red-650 border border-red-550 text-white text-[10px] font-semibold rounded-lg shadow-xl flex items-center gap-1.5 animate-bounce select-none pointer-events-none w-64 max-w-xs whitespace-normal line-clamp-2">
+                          <span className="text-xs shrink-0 select-none">⚠️</span>
+                          <span className="leading-tight shrink">{manualInputError}</span>
+                          <div className="absolute top-full left-1/2 transform -translate-x-1/2 -mt-1 border-4 border-transparent border-t-red-650" />
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => {
+                        const val = manualInputSeq.trim().toUpperCase();
+                        const validPattern = /^[ARNDCQEGHILKMFPSTWYV]+$/;
+                        if (!val) return;
+                        if (!validPattern.test(val)) {
+                          setManualInputError("Cannot Apply: sequence contains incorrect amino acid codes.");
+                          return;
+                        }
+                        if (onUpdateCandidateSequence) {
+                          onUpdateCandidateSequence(selectedCandidate.id, val);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white rounded-lg font-mono text-[9px] font-extrabold uppercase transition-colors shrink-0 cursor-pointer"
+                    >
+                      Apply Mutation
+                    </button>
+                  </div>
+                  
+                  {manualInputError ? (
+                    <p className="text-[8.5px] text-red-400 font-mono leading-relaxed bg-red-950/25 px-2 py-1 rounded border border-red-900/30">
+                      ⚠️ {manualInputError}
+                    </p>
+                  ) : (
+                    <p className="text-[7.5px] text-slate-500 font-sans leading-none pl-1 select-none">
+                      💡 Directly modify your peptide sequence above. Net charge, GRAVY coefficient, and mass metrics re-calculate automatically.
+                    </p>
+                  )}
+                </div>
+
+                {/* Legend indicator */}
+                <div className="flex items-center space-x-4 text-[8px] font-medium font-mono text-slate-500 border-t border-white/5 pt-2">
+                  <div className="flex items-center space-x-1">
+                    <span className="w-2 h-2 rounded bg-emerald-950/20 border border-emerald-800/45 inline-block" />
+                    <span>Conserved Code</span>
+                  </div>
+                  <div className="flex items-center space-x-1">
+                    <span className="w-2 h-2 rounded bg-indigo-500/20 border border-indigo-500 inline-block animate-pulse" />
+                    <span>Engineered Mutation</span>
+                  </div>
+                  <div className="flex items-center space-x-1">
+                    <span className="w-2.5 h-1 border-t border-dashed border-amber-600/60 line-through text-amber-500 inline-block text-center text-[7px]" style={{lineHeight: 0}}>A</span>
+                    <span>Target template</span>
+                  </div>
                 </div>
               </div>
 
@@ -2298,6 +2682,63 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                 </div>
               </div>
 
+              {/* Private Candidate Comments sub-panel */}
+              <div className="border border-indigo-500/20 bg-slate-900/40 rounded-xl overflow-hidden shadow-[0_0_10px_rgba(99,102,241,0.05)]">
+                <div className="bg-[#0b0c10] px-4 py-2 border-b border-indigo-500/20 text-left text-[9px] font-mono text-indigo-400 uppercase tracking-widest flex items-center gap-2">
+                  <MessageSquare size={10} /> Private Investigator Comments
+                </div>
+                <div className="p-3 space-y-2">
+                  <textarea 
+                    value={privateComment}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPrivateComment(val);
+                      if (selectedCandidate?.id) {
+                        localStorage.setItem(`private_comment_${selectedCandidate.id}`, val);
+                      }
+                    }}
+                    placeholder="Add secure browser-cached investigator comments for this peptide. These remarks persist independently across pipeline iterations..."
+                    className="w-full bg-[#0a0b0e] border border-white/5 rounded-lg p-2.5 text-[11px] text-slate-300 font-mono resize-y min-h-[60px] focus:outline-none focus:border-indigo-500/50 transition-colors placeholder:text-slate-600 custom-scrollbar"
+                  />
+                  <div className="flex items-center justify-between text-[8px] font-mono text-slate-500">
+                    <span className="flex items-center gap-1 text-indigo-450">
+                      🔒 Secured locally in Client Browser Space
+                    </span>
+                    <span>{privateComment ? 'Changes saved locally' : 'No comments added'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Private Analytical Notes sub-panel */}
+              <div className="border border-emerald-500/20 bg-slate-900/40 rounded-xl overflow-hidden shadow-[0_0_10px_rgba(16,185,129,0.05)]">
+                <div className="bg-[#0b0c10] px-4 py-2 border-b border-emerald-500/20 text-left text-[9px] font-mono text-emerald-400 uppercase tracking-widest flex items-center gap-2">
+                  <FileText size={10} /> Private Analytical Notes
+                </div>
+                <div className="p-3 space-y-2">
+                  <textarea 
+                    value={privateAnalyticalNotes}
+                    onChange={(e) => setPrivateAnalyticalNotes(e.target.value)}
+                    onBlur={() => {
+                      if (selectedCandidate?.id) {
+                        localStorage.setItem(`private_analytical_notes_${selectedCandidate.id}`, privateAnalyticalNotes);
+                        setAnalyticalNotesSavedStatus('Autosaved on blur');
+                        setTimeout(() => setAnalyticalNotesSavedStatus(''), 2500);
+                      }
+                    }}
+                    placeholder="Attach confidential, local-only analytical notes for this candidate. Preserves details across browser sessions and saves automatically on blur..."
+                    className="w-full bg-[#0a0b0e] border border-white/5 rounded-lg p-2.5 text-[11px] text-slate-300 font-mono resize-y min-h-[65px] focus:outline-none focus:border-emerald-500/50 transition-colors placeholder:text-slate-600 custom-scrollbar"
+                  />
+                  <div className="flex items-center justify-between text-[8px] font-mono text-slate-500">
+                    <span className="flex items-center gap-1 text-emerald-450">
+                      💾 Local Storage Cached (Private Notes)
+                    </span>
+                    <span className="text-emerald-400 font-medium">
+                      {analyticalNotesSavedStatus || (privateAnalyticalNotes ? 'Changes cached local-only' : 'No analytical notes attached')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               {/* Chat sub-panel */}
               {researchBrief && (
                 <div className="border border-slate-200 bg-white rounded-xl overflow-hidden flex flex-col min-h-[140px] shadow-sm" id="chat-assistance-panel">
@@ -2395,8 +2836,22 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
             <div className="grid grid-cols-2 gap-4">
               {/* Candidate A Card */}
               <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 relative overflow-hidden text-left shadow-sm">
-                <div className="absolute top-0 right-0 p-1.5 text-[8px] bg-white/5 rounded-bl text-slate-500 font-mono font-bold uppercase">Lead Alpha</div>
-                <div className="text-[9px] font-mono text-slate-500 uppercase font-semibold text-slate-505">Sequence A</div>
+                <div className="absolute top-0 right-0 flex items-center">
+                  {highestMPOIsLeadA && (
+                    <span className="bg-indigo-500 text-white font-sans font-black text-[7px] px-1.5 py-0.5 uppercase tracking-wider animate-pulse flex items-center space-x-0.5">
+                      ★ Best MPO (Alpha)
+                    </span>
+                  )}
+                  <div className="p-1.5 text-[8px] bg-white/5 text-slate-500 font-mono font-bold uppercase">Lead Alpha</div>
+                </div>
+                <div className="text-[9px] font-mono text-slate-505 uppercase font-semibold flex items-center space-x-1">
+                  <span>Sequence A</span>
+                  {highestMPOIsLeadA && (
+                    <span className="text-[7.5px] text-indigo-400 font-bold px-1 py-0.2 bg-indigo-500/10 rounded border border-indigo-500/20 uppercase">
+                      Alpha Winner
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs font-semibold font-mono text-slate-200 tracking-wider mt-1 truncate hover:text-clip">
                   {compareCandA ? compareCandA.sequence : 'Not Selected'}
                 </div>
@@ -2411,8 +2866,22 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
 
               {/* Candidate B Card */}
               <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 relative overflow-hidden text-left shadow-sm">
-                <div className="absolute top-0 right-0 p-1.5 text-[8px] bg-white/5 rounded-bl text-slate-500 font-mono font-bold uppercase">Lead Beta</div>
-                <div className="text-[9px] font-mono text-slate-500 uppercase font-semibold text-slate-505">Sequence B</div>
+                <div className="absolute top-0 right-0 flex items-center">
+                  {highestMPOIsLeadB && (
+                    <span className="bg-emerald-500 text-white font-sans font-black text-[7px] px-1.5 py-0.5 uppercase tracking-wider animate-pulse flex items-center space-x-0.5">
+                      ★ Best MPO (Beta)
+                    </span>
+                  )}
+                  <div className="p-1.5 text-[8px] bg-white/5 text-slate-500 font-mono font-bold uppercase">Lead Beta</div>
+                </div>
+                <div className="text-[9px] font-mono text-slate-555 uppercase font-semibold flex items-center space-x-1">
+                  <span>Sequence B</span>
+                  {highestMPOIsLeadB && (
+                    <span className="text-[7.5px] text-emerald-400 font-bold px-1 py-0.2 bg-emerald-500/10 rounded border border-emerald-500/20 uppercase">
+                      Beta Winner
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs font-semibold font-mono text-slate-200 tracking-wider mt-1 truncate hover:text-clip">
                   {compareCandB ? compareCandB.sequence : 'Not Selected'}
                 </div>
@@ -2650,6 +3119,34 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                     </div>
                     <div className="col-span-4 font-mono font-medium text-slate-350 text-[10px]">
                       {compareCandB.delivery_vehicle_type}
+                    </div>
+                  </div>
+
+                  {/* Row 8: Cumulative MPO Score & Badge */}
+                  <div className="p-3 grid grid-cols-12 gap-2 items-center bg-indigo-500/5 hover:bg-indigo-500/10 border-t border-indigo-500/20 transition-colors">
+                    <div className="col-span-4 flex flex-col pr-1">
+                      <span className="font-extrabold text-slate-200 text-[10px]">Cumulative MPO Score</span>
+                      <span className="text-[8px] text-slate-400 font-sans leading-none">Overall CNS drug-likeness (Max: 4.00)</span>
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-2 font-mono font-bold text-[11px]">
+                      <span className={highestMPOIsLeadA ? 'text-indigo-400 font-extrabold' : 'text-slate-400'}>
+                        {compMPOScoreA.toFixed(2)} / 4.00
+                      </span>
+                      {highestMPOIsLeadA && (
+                        <span className="px-1.5 py-0.5 rounded text-[8px] font-black tracking-widest bg-indigo-500 text-white uppercase animate-pulse shrink-0">
+                          Alpha Badge
+                        </span>
+                      )}
+                    </div>
+                    <div className="col-span-4 flex items-center space-x-2 font-mono font-bold text-[11px]">
+                      <span className={highestMPOIsLeadB ? 'text-emerald-400 font-extrabold' : 'text-slate-400'}>
+                        {compMPOScoreB.toFixed(2)} / 4.00
+                      </span>
+                      {highestMPOIsLeadB && (
+                        <span className="px-1.5 py-0.5 rounded text-[8px] font-black tracking-widest bg-emerald-500 text-white uppercase animate-pulse shrink-0">
+                          Beta Badge
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2894,16 +3391,43 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
 
             {/* Structure-Activity Heatmap Container */}
             <div className="bg-[#0A0B0E] border border-white/5 rounded-xl p-4 flex flex-col space-y-3 text-left">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-1 border-b border-white/5">
                 <div className="flex items-center space-x-2">
                   <TrendingUp size={15} className="text-emerald-400" />
                   <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider font-mono">
                     Structure-Activity Distribution Heatmap
                   </span>
                 </div>
-                <span className="text-[8px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded">
-                  EFFICACY vs MOLECULAR MASS
-                </span>
+                
+                <div className="flex items-center space-x-3">
+                  {/* Interactive Filtering Controls */}
+                  <div className="flex items-center space-x-1 bg-[#12141C] border border-white/5 p-0.5 rounded-lg">
+                    <button
+                      onClick={() => setHeatmapFilter('all')}
+                      className={`px-2 py-1 rounded-md text-[9px] font-mono font-bold tracking-tight uppercase cursor-pointer transition-all ${
+                        heatmapFilter === 'all'
+                          ? 'bg-emerald-500 text-slate-950 font-extrabold shadow'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                      }`}
+                    >
+                      All ({candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length})
+                    </button>
+                    <button
+                      onClick={() => setHeatmapFilter('lead')}
+                      className={`px-2 py-1 rounded-md text-[9px] font-mono font-bold tracking-tight uppercase cursor-pointer transition-all ${
+                        heatmapFilter === 'lead'
+                          ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-extrabold shadow'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
+                      }`}
+                    >
+                      Leads ({candidates.filter(c => c.status === 'passed_bbb' && c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length})
+                    </button>
+                  </div>
+
+                  <span className="text-[8px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-1 rounded shrink-0">
+                    EFFICACY vs MOLECULAR MASS
+                  </span>
+                </div>
               </div>
 
               {candidates.filter(c => c.in_vivo_efficacy !== undefined && c.in_vivo_efficacy !== null).length === 0 ? (
@@ -3030,6 +3554,69 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
           </div>
         )}
       </div>
+
+      {/* 4. UPGRADE ENHANCEMENT MODAL OVERLAY */}
+      {showUpgradeModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 max-w-md w-full shadow-2xl text-left space-y-6 relative overflow-hidden transform scale-100 transition-all">
+            {/* Subtle banner decoration */}
+            <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-sky-500 via-indigo-500 to-indigo-750" />
+            
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 bg-indigo-550/10 rounded-2xl flex items-center justify-center border border-indigo-100 text-indigo-600 shrink-0">
+                <Sparkles size={24} className="animate-pulse" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-tight">Biotech Pro Upgrade Required</h3>
+                <span className="p-0.5 px-2 bg-indigo-50 text-indigo-700 border border-indigo-200 text-[8px] font-mono leading-none tracking-tight font-extrabold uppercase rounded">Quota Restricted</span>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <p className="text-xs text-slate-600 font-sans leading-relaxed">
+                You have requested a high-throughput sequence ingestion cohort. Under our standard <strong className="text-slate-800">Academic (Free)</strong> workspace, batch uploads are capped at a maximum of <strong className="text-slate-800">10 candidate sequences</strong>.
+              </p>
+              
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
+                <h4 className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">Pro Tier Capabilities</h4>
+                <ul className="text-xs text-slate-650 font-sans space-y-1.5">
+                  <li className="flex items-center gap-1.5">
+                    <span className="text-indigo-600 font-bold">✓</span> Unlimited High-Throughput Batch Uploads
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <span className="text-indigo-600 font-bold">✓</span> High-Affinity Molecular Docking Computes ({'>'}10,000 queries)
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <span className="text-indigo-600 font-bold">✓</span> Custom AI Scholar Preclinical Dossier Generation
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onUpgradePrompt) {
+                    onUpgradePrompt();
+                  }
+                  setShowUpgradeModal(false);
+                }}
+                className="flex-1 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-center font-sans text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer shadow-md"
+              >
+                Upgrade Account Instantly
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(false)}
+                className="py-3 px-4 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-500 rounded-xl text-center font-sans text-xs font-bold uppercase transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

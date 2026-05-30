@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Check if user is signed in
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Check if user has verified email or secure provider
+    function isVerifiedUser() {
+      return isSignedIn() && (request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'google.com');
+    }
+
+    // Helper to validate incoming and existing data
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validate Project Entity Schema
+    function isValidProject(data) {
+      return data.project_id is string && data.project_id.size() <= 128
+        && data.project_name is string && data.project_name.size() <= 200
+        && data.owner_id is string && data.owner_id.size() <= 128
+        && data.date_created is string 
+        && data.date_modified is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Match block for projects
+    match /projects/{projectId} {
+      allow get: if isVerifiedUser() && existing().owner_id == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.owner_id == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(projectId) && isValidProject(incoming()) && incoming().owner_id == request.auth.uid;
+      allow delete: if isVerifiedUser() && existing().owner_id == request.auth.uid;
+      allow update: if isVerifiedUser() && isValidProject(incoming()) && incoming().owner_id == request.auth.uid && incoming().owner_id == existing().owner_id
+        && (
+          incoming().diff(existing()).affectedKeys().hasAny(['project_name', 'date_modified', 'transcript_history', 'saved_pdb_structures', 'peptide_notes', 'timeline_events', 'candidates', 'params', 'is_archived'])
+        );
+    }
+  }
+}

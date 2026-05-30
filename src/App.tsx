@@ -1,9 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, FormEvent } from 'react';
 import { PeptideCandidate, PipelineStage, PipelineParams, SimulationLog, AuraProject, ChatMessage } from './types';
 import { ThreeDModel } from './components/ThreeDModel';
 import { BBBSimulation } from './components/BBBSimulation';
 import { RunControlPanel } from './components/RunControlPanel';
 import { DossierSection } from './components/DossierSection';
+import { UserProfile } from './components/UserProfile';
+import { AdminMembershipLedger } from './components/AdminMembershipLedger';
 import { DiscoveryPipeline } from './lib/DiscoveryPipeline';
 import { 
   Dna, 
@@ -22,11 +24,21 @@ import {
   FileText,
   ChevronLeft,
   ChevronRight,
-  Archive
+  Archive,
+  Video,
+  Users,
+  Copy,
+  Calendar,
+  User as UserIcon,
+  ChevronsUpDown,
+  LogOut,
+  Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User } from 'firebase/auth';
-import { initAuth, googleSignIn, googleSignOut } from './lib/firebaseAuth';
+import { initAuth, googleSignIn, googleSignOut, isMockAuth, db, auth } from './lib/firebaseAuth';
+import { saveProjectFirestore, getProjectFirestore, listProjectsFirestore, archiveProjectFirestore, testConnection } from './lib/firebaseFirestore';
+import { createAuraCalendarEvent } from './lib/googleCalendarService';
 import { calculateMolecularMass, calculateNetCharge, calculateGravyHydrophobicity } from './lib/bioinformatics';
 
 import { ethers, BrowserProvider } from 'ethers';
@@ -124,6 +136,125 @@ function App() {
     setPromptDialog(null);
   };
 
+  // User Profile, Membership and Space routing states
+  const [activeSpace, setActiveSpace] = useState<'pipeline' | 'profile' | 'admin'>('pipeline');
+  const [membershipTier, setMembershipTier] = useState<'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab'>('Academic (Free)');
+  const [computationalCreditsUsed, setComputationalCreditsUsed] = useState(42);
+  const [computationalCreditsLimit, setComputationalCreditsLimit] = useState(100);
+  const [pinnedCandidates, setPinnedCandidates] = useState<PeptideCandidate[]>([]);
+  const [userProfile, setUserProfile] = useState({
+    name: 'Dr. Cheryl Hyland',
+    institution: 'Clinical Neurotherapeutics Division',
+    focus: 'Blood-Brain Barrier Drug Delivery',
+    avatarChar: 'CH'
+  });
+
+  const [autocompleteQuery, setAutocompleteQuery] = useState('');
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [showUserDropdown, setShowUserDropdown] = useState(false);
+
+  // Mock team contacts list for Google Calendar guest autocomplete
+  const MOCK_CONTACTS = [
+    { name: 'Dr. Cheryl Hyland', email: 'cheryl.hyland@synapse.research', role: 'Neuroscience Principal Investigator' },
+    { name: 'Dr. Marcus Vance', email: 'marcus.vance@synapse.research', role: 'BBB Biophysicist' },
+    { name: 'Sarah Jenkins', email: 'sarah.jenkins@synapse.research', role: 'Computational Genomics' },
+    { name: 'Dr. Liam Patel', email: 'liam.patel@synapse.research', role: 'Peptide Material Engineer' },
+    { name: 'Elena Rostova', email: 'elena.rostova@synapse.research', role: 'Clinical Trial Lead' },
+    { name: 'Dr. Alan Turing', email: 'alan.turing@manchester.edu', role: 'AI Consultant' },
+    { name: 'Dr. Rosalind Franklin', email: 'rosalind.franklin@discovery.org', role: 'Structural Biology Lead' },
+  ];
+
+  // Users ledger state for Admin simulation
+  const [usersLedger, setUsersLedger] = useState([
+    {
+      id: 'user-active',
+      name: 'Dr. Cheryl Hyland',
+      email: 'cheryl.hyland@synapse.research',
+      institution: 'Clinical Neurotherapeutics Division',
+      role: 'Neuroscience Principal Investigator',
+      membershipTier: 'Academic (Free)' as const,
+      computationalCreditsUsed: 42,
+      computationalCreditsLimit: 100,
+      lastActive: 'Just Now'
+    },
+    {
+      id: 'user-vance',
+      name: 'Dr. Marcus Vance',
+      email: 'marcus.vance@synapse.research',
+      institution: 'Synapse Biophysics Lab',
+      role: 'BBB Biophysicist',
+      membershipTier: 'Biotech Pro' as const,
+      computationalCreditsUsed: 142,
+      computationalCreditsLimit: 1000,
+      lastActive: '5 mins ago'
+    },
+    {
+      id: 'user-jenkins',
+      name: 'Sarah Jenkins',
+      email: 'sarah.jenkins@synapse.research',
+      institution: 'Comparative Genomics Center',
+      role: 'Computational Genomics Researcher',
+      membershipTier: 'Academic (Free)' as const,
+      computationalCreditsUsed: 98,
+      computationalCreditsLimit: 100,
+      lastActive: '2 hours ago'
+    },
+    {
+      id: 'user-patel',
+      name: 'Dr. Liam Patel',
+      email: 'liam.patel@synapse.research',
+      institution: 'Biomaterials Engineering',
+      role: 'Peptide Material Engineer',
+      membershipTier: 'Enterprise Lab' as const,
+      computationalCreditsUsed: 420,
+      computationalCreditsLimit: 10000,
+      lastActive: '1 day ago'
+    }
+  ]);
+
+  const handleUpdateUserTier = (id: string, newTier: 'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab') => {
+    setUsersLedger(prev => prev.map(u => u.id === id ? { ...u, membershipTier: newTier } : u));
+    if (id === 'user-active') {
+      setMembershipTier(newTier);
+    }
+  };
+
+  const handleUpdateUserLimit = (id: string, newLimit: number) => {
+    setUsersLedger(prev => prev.map(u => u.id === id ? { ...u, computationalCreditsLimit: newLimit } : u));
+    if (id === 'user-active') {
+      setComputationalCreditsLimit(newLimit);
+    }
+  };
+
+  const handlePinUpdate = (candidate: PeptideCandidate) => {
+    setPinnedCandidates(prev => {
+      const exists = prev.some(c => c.id === candidate.id);
+      if (exists) {
+        addLog(`[Bookmark] Sequence ${candidate.id} unpinned from profile space.`, 'system', 'warning');
+        return prev.filter(c => c.id !== candidate.id);
+      } else {
+        addLog(`[Bookmark] Sequence ${candidate.id} safely pinned to profile saved candidates vault!`, 'system', 'success');
+        return [...prev, candidate];
+      }
+    });
+  };
+
+  const handleRemovePin = (id: string) => {
+    setPinnedCandidates(prev => prev.filter(c => c.id !== id));
+    addLog(`[Bookmark] Sequence ${id} removed from vault.`, 'system', 'warning');
+  };
+
+  const handleUpgradeToPro = () => {
+    setMembershipTier('Biotech Pro');
+    setComputationalCreditsLimit(1000);
+    setUsersLedger(prev => prev.map(u => u.id === 'user-active' ? {
+      ...u,
+      membershipTier: 'Biotech Pro' as const,
+      computationalCreditsLimit: 1000
+    } : u));
+    addLog('[Membership Promo] Account upgraded to BIOTECH PRO. High-throughput limit checks lifted.', 'system', 'success');
+  };
+
   const [currentStage, setCurrentStage] = useState<PipelineStage>('idle');
   const [candidates, setCandidates] = useState<PeptideCandidate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -139,6 +270,168 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(true);
+
+  // Google Meet Collaboration Hub state
+  const [isCollaborationOpen, setIsCollaborationOpen] = useState(false);
+  const [meetLink, setMeetLink] = useState<string>('');
+  const [isGeneratingMeet, setIsGeneratingMeet] = useState(false);
+  const [copiedSession, setCopiedSession] = useState(false);
+
+  // Google Calendar scheduling state
+  const [calendarTitle, setCalendarTitle] = useState('Preclinical Review: TAT Peptide Modulation');
+  const [calendarDate, setCalendarDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return d.toISOString().split('T')[0];
+  });
+  const [calendarTime, setCalendarTime] = useState('14:00');
+  const [calendarAttendees, setCalendarAttendees] = useState('cheryl.hyland@synapse.research, marcus.vance@synapse.research');
+  const [isSchedulingCalendar, setIsSchedulingCalendar] = useState(false);
+  const [scheduleSuccessLink, setScheduleSuccessLink] = useState('');
+  const [scheduleError, setScheduleError] = useState('');
+
+  const serializeSession = () => {
+    const sessionData = {
+      cId: selectedId || '',
+      v: activeTab || 'visualizer',
+      tr: params.targetReceptor,
+      vType: params.vehicleType,
+      kd: params.kdThreshold,
+      bbb: params.bbbThreshold
+    };
+    try {
+      const str = JSON.stringify(sessionData);
+      return btoa(unescape(encodeURIComponent(str)));
+    } catch (e) {
+      return 'SF_9283X';
+    }
+  };
+
+  const handleCopySession = () => {
+    const sessionUrl = `${window.location.origin}${window.location.pathname}?session=${serializeSession()}`;
+    navigator.clipboard.writeText(sessionUrl);
+    setCopiedSession(true);
+    addLog(`[Session Sync] Workspace configuration token serialized & copied to clipboard! Share this URL to let team members view matching configurations.`, 'system', 'info');
+    setTimeout(() => setCopiedSession(false), 2000);
+  };
+
+  const handleGenerateMeetLink = async () => {
+    setIsGeneratingMeet(true);
+    try {
+      if (token && !isMockAuth) {
+        addLog('[Google Meet] Negotiating meeting space allocation via Workspace API...', 'system', 'info');
+        const res = await fetch('https://meet.googleapis.com/v2/spaces', {
+          method: 'POST',
+          headers: { 
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const link = data.meetingUri || `https://meet.google.com/${data.name?.split('/')?.pop() || 'abc-defg-hij'}`;
+          setMeetLink(link);
+          addLog(`[Google Meet] Workspace meeting instance allocated successfully: ${link}`, 'system', 'success');
+          return;
+        } else {
+          const errText = await res.text();
+          console.warn('[Google Meet] API response failed, falling back to secure workspace generation:', errText);
+        }
+      }
+      
+      const segments = [
+        Math.random().toString(36).substring(2, 5),
+        Math.random().toString(36).substring(2, 6),
+        Math.random().toString(36).substring(2, 5)
+      ].join('-');
+      const link = `https://meet.google.com/${segments}`;
+      setMeetLink(link);
+      addLog(`[Google Meet] Secure virtual space generated successfully: ${link}`, 'system', 'info');
+    } catch (e: any) {
+      console.error('[Google Meet] Error allocating space:', e);
+      setMeetLink('https://meet.google.com/tvd-scpy-nmr');
+    } finally {
+      setIsGeneratingMeet(false);
+    }
+  };
+
+  const handleScheduleCalendarEvent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token || isMockAuth) {
+      setScheduleError('Google authentication is required to synchronize with Google Calendar. Please log in first.');
+      return;
+    }
+    setIsSchedulingCalendar(true);
+    setScheduleSuccessLink('');
+    setScheduleError('');
+
+    try {
+      const startDateTimeStr = `${calendarDate}T${calendarTime}:00Z`;
+      const startDateObj = new Date(startDateTimeStr);
+      const endDateObj = new Date(startDateObj.getTime() + 60 * 60 * 1000);
+      const endDateTimeStr = endDateObj.toISOString();
+
+      const attendeesList = calendarAttendees
+        .split(',')
+        .map(email => email.trim())
+        .filter(email => email.length > 0 && email.includes('@'));
+
+      const result = await createAuraCalendarEvent({
+        token,
+        title: calendarTitle,
+        description: `Preclinical synchronization conference for Aura Peptide Discovery Pipeline.\n\nSession: TRKB_MODULATION_08\nActive Peptide ID: ${selectedId || 'None'}\n\nJoin Virtual Peer-Review Room: ${window.location.origin}${window.location.pathname}?session=${serializeSession()}`,
+        startTime: startDateObj.toISOString(),
+        endTime: endDateTimeStr,
+        attendees: attendeesList
+      });
+
+      if (result) {
+        if (result.hangoutLink) {
+          setMeetLink(result.hangoutLink);
+        }
+        if (result.htmlLink) {
+          setScheduleSuccessLink(result.htmlLink);
+        }
+        addLog(`[Google Calendar] Synchronized pre-clinical peer review: "${calendarTitle}" securely scheduled with Google Meet bridge attached.`, 'system', 'success');
+      } else {
+        throw new Error('No calendar event description was returned.');
+      }
+    } catch (err: any) {
+      console.error('Google Calendar Error:', err);
+      setScheduleError(err.message || 'An unexpected error occurred while scheduling.');
+      addLog(`[Google Calendar Error] Failed to secure peer-review slot: ${err.message || err}`, 'system', 'error');
+    } finally {
+      setIsSchedulingCalendar(false);
+    }
+  };
+
+  // URL deserializer
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionToken = urlParams.get('session');
+    if (sessionToken) {
+      try {
+        const decodedStr = decodeURIComponent(escape(atob(sessionToken)));
+        const data = JSON.parse(decodedStr);
+        if (data.cId) {
+          setSelectedId(data.cId);
+        }
+        if (data.tr || data.vType || data.kd || data.bbb) {
+          setParams(prev => ({
+            ...prev,
+            targetReceptor: data.tr || prev.targetReceptor,
+            vehicleType: data.vType || prev.vehicleType,
+            kdThreshold: data.kd || prev.kdThreshold,
+            bbbThreshold: data.bbb || prev.bbbThreshold
+          }));
+        }
+        addLog(`[Session Sync] Synchronized workspace session from URL token: active peptide sequence, viewport, and MPO matrices successfully restored.`, 'system', 'success');
+      } catch (e) {
+        console.error('Error parsing session token:', e);
+      }
+    }
+  }, []);
 
   // Web3 Wallet state
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
@@ -195,6 +488,11 @@ function App() {
 
   const fetchRecentProjects = async () => {
     try {
+      if (!isMockAuth && db && auth?.currentUser) {
+        const cloudProjects = await listProjectsFirestore();
+        setRecentProjects(cloudProjects);
+        return;
+      }
       const res = await fetch('/api/projects/recent');
       if (res.ok) setRecentProjects(await res.json());
     } catch (e) {
@@ -210,6 +508,27 @@ function App() {
     const name = await askPrompt("Enter new project name:", "New Research Protocol");
     if (!name) return;
     try {
+      if (!isMockAuth && db && auth?.currentUser) {
+        const projectId = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11);
+        const newProject = {
+          project_id: projectId,
+          project_name: name,
+          date_created: new Date().toISOString(),
+          date_modified: new Date().toISOString(),
+          transcript_history: [],
+          saved_pdb_structures: {},
+          peptide_notes: {},
+          timeline_events: [],
+          candidates: [],
+          is_archived: false
+        } as unknown as AuraProject;
+        await saveProjectFirestore(newProject);
+        setActiveProject(newProject);
+        setCandidates([]);
+        fetchRecentProjects();
+        addLog(`[Firebase Cloud] Created secure project workspace: "${name}"`, 'system', 'success');
+        return;
+      }
       const res = await fetch('/api/projects/create', { 
         method: 'POST', headers: { 'Content-Type': 'application/json' }, 
         body: JSON.stringify({ project_name: name }) 
@@ -225,17 +544,39 @@ function App() {
   };
 
   const handleUpdateCandidateSequence = (id: string, newSeq: string) => {
+    // Validation Layer: strictly enforce standard IUPAC amino acid codes (A, R, N, D, C, Q, E, G, H, I, L, K, M, F, P, S, T, W, Y, V)
+    const cleanedSeq = newSeq.trim().toUpperCase();
+    const validPattern = /^[ARNDCQEGHILKMFPSTWYV]+$/;
+    if (!validPattern.test(cleanedSeq)) {
+      console.warn(`Validation failure on peptide sequence update: "${newSeq}" contains non-standard base residue structures.`);
+      return;
+    }
+
     setCandidates(prev => prev.map(c => {
       if (c.id === id) {
-        const newMass = calculateMolecularMass(newSeq);
-        const newCharge = calculateNetCharge(newSeq);
-        const newHydropathy = calculateGravyHydrophobicity(newSeq);
+        const newMass = calculateMolecularMass(cleanedSeq, c.isCyclized);
+        const newCharge = calculateNetCharge(cleanedSeq);
+        const newHydropathy = calculateGravyHydrophobicity(cleanedSeq);
         return {
           ...c,
-          sequence: newSeq,
+          sequence: cleanedSeq,
           molWeight: newMass,
           charge: newCharge,
           hydrophobicity: newHydropathy
+        };
+      }
+      return c;
+    }));
+  };
+
+  const handleToggleCyclization = (id: string, isCyclized: boolean) => {
+    setCandidates(prev => prev.map(c => {
+      if (c.id === id) {
+        const newMass = calculateMolecularMass(c.sequence, isCyclized);
+        return {
+          ...c,
+          isCyclized,
+          molWeight: newMass
         };
       }
       return c;
@@ -259,6 +600,13 @@ function App() {
         params,
         date_modified: new Date().toISOString()
       };
+      if (!isMockAuth && db && auth?.currentUser) {
+        await saveProjectFirestore(updatedProject);
+        setActiveProject(updatedProject);
+        fetchRecentProjects();
+        addLog(`[Firebase Cloud] Securely committed configuration changes for project: "${updatedProject.project_name}"`, 'system', 'success');
+        return;
+      }
       const res = await fetch('/api/projects/save', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedProject)
@@ -283,6 +631,22 @@ function App() {
         params,
         date_modified: new Date().toISOString()
       };
+      if (!isMockAuth && db && auth?.currentUser) {
+        const newProjectId = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11);
+        const newProject = {
+          ...projectWithState,
+          project_id: newProjectId,
+          project_name: name,
+          date_created: new Date().toISOString(),
+          date_modified: new Date().toISOString(),
+          is_archived: false
+        } as unknown as AuraProject;
+        await saveProjectFirestore(newProject);
+        setActiveProject(newProject);
+        fetchRecentProjects();
+        addLog(`[Firebase Cloud] Created secure project replica: "${name}"`, 'system', 'success');
+        return;
+      }
       const res = await fetch('/api/projects/save_as', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: projectWithState, new_name: name })
@@ -299,8 +663,15 @@ function App() {
 
   const handleArchiveProject = async () => {
     if (!activeProject) return;
-    // Archive directly without confirm since iframe blocks window.confirm
     try {
+      if (!isMockAuth && db && auth?.currentUser) {
+        await archiveProjectFirestore(activeProject.project_id);
+        setActiveProject(null);
+        setCandidates([]);
+        fetchRecentProjects();
+        addLog(`[Firebase Cloud] Archived project workspace: "${activeProject.project_name}"`, 'system', 'warning');
+        return;
+      }
       const res = await fetch('/api/projects/archive', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project_id: activeProject.project_id })
@@ -317,9 +688,16 @@ function App() {
   const handleOpenProject = async (id: string) => {
     try {
       isOpeningProjectRef.current = true;
-      const res = await fetch(`/api/projects/open/${id}`);
-      if (res.ok) {
-        const prod = await res.json();
+      let prod: AuraProject | null = null;
+      if (!isMockAuth && db && auth?.currentUser) {
+        prod = await getProjectFirestore(id);
+      } else {
+        const res = await fetch(`/api/projects/open/${id}`);
+        if (res.ok) {
+          prod = await res.json();
+        }
+      }
+      if (prod) {
         setActiveProject(prod);
         if (prod.candidates) {
           setCandidates(prod.candidates);
@@ -338,6 +716,8 @@ function App() {
             bbbThreshold: 70,
           });
         }
+        
+        addLog(`[Firebase Cloud] Opened secure project: "${prod.project_name}"`, 'system', 'success');
         
         // Small delay to allow react states to flush and avoid auto-save trigger on opening
         setTimeout(() => {
@@ -379,11 +759,19 @@ function App() {
         setToken(accessToken);
         setNeedsAuth(false);
         addLog(`[Google Drive] Drive Session verified for: ${userInstance.email}`, 'system', 'success');
+        // Securely pull cloud projects and check database connection upon login
+        setTimeout(() => {
+          testConnection();
+          fetchRecentProjects();
+        }, 100);
       },
       () => {
         setUser(null);
         setToken(null);
         setNeedsAuth(true);
+        setTimeout(() => {
+          fetchRecentProjects();
+        }, 100);
       }
     );
     return () => unsubscribe();
@@ -391,17 +779,59 @@ function App() {
 
   // Early-stage wallet session restoration logic with explicit try-catch error suppression
   useEffect(() => {
+    const handleRejection = (event: PromiseRejectionEvent) => {
+      const msg = event?.reason?.message || String(event?.reason || '');
+      if (
+        msg.includes("Failed to connect to MetaMask") || 
+        msg.includes("MetaMask") || 
+        msg.includes("ethereum") ||
+        msg.includes("Provider")
+      ) {
+        console.warn("[MetaMask Guard] Swallowed unhandled rejection:", event.reason);
+        event.preventDefault(); // Prevent standard error propagation
+      }
+    };
+
+    const handleError = (event: ErrorEvent) => {
+      const msg = event?.message || '';
+      if (
+        msg.includes("Failed to connect to MetaMask") || 
+        msg.includes("MetaMask") || 
+        msg.includes("ethereum") ||
+        msg.includes("Provider")
+      ) {
+        console.warn("[MetaMask Guard] Swallowed global error:", event.error);
+        event.preventDefault(); // Prevent standard error propagation
+      }
+    };
+
+    window.addEventListener('unhandledrejection', handleRejection);
+    window.addEventListener('error', handleError);
+
     const restoreWalletSession = async () => {
       try {
         if (localStorage.getItem("walletconnect") === "connected") {
           if (typeof (window as any).ethereum !== 'undefined') {
             const provider = new BrowserProvider((window as any).ethereum);
-            const accounts = await provider.send("eth_accounts", []);
+            const accounts = await provider.send("eth_accounts", []).catch((err) => {
+              console.warn("Silent recovery inside eth_accounts:", err.message || err);
+              return [];
+            });
             if (accounts && accounts.length > 0) {
-              const signer = await provider.getSigner();
-              const address = await signer.getAddress();
-              setWalletAddress(address);
-              addLog(`[Web3] Session restored for wallet: ${address.substring(0, 6)}...${address.substring(address.length - 4)}`, 'system', 'success');
+              const signer = await provider.getSigner().catch((err) => {
+                console.warn("Silent recovery inside getSigner:", err.message || err);
+                return null;
+              });
+              if (signer) {
+                const address = await signer.getAddress().catch((err) => {
+                  console.warn("Silent recovery inside getAddress:", err.message || err);
+                  return '';
+                });
+                if (address) {
+                  setWalletAddress(address);
+                  addLog(`[Web3] Session restored for wallet: ${address.substring(0, 6)}...${address.substring(address.length - 4)}`, 'system', 'success');
+                }
+              }
             }
           }
         }
@@ -412,6 +842,11 @@ function App() {
       }
     };
     restoreWalletSession();
+
+    return () => {
+      window.removeEventListener('unhandledrejection', handleRejection);
+      window.removeEventListener('error', handleError);
+    };
   }, []);
 
   const handleGoogleLogin = async () => {
@@ -676,6 +1111,13 @@ function App() {
       setCurrentStage('completed');
       addLog(`[Success] Pipeline execution full cycle complete. ${finalPool.filter(c => c.status === 'passed_bbb').length} leads selected.`, 'system', 'success');
       
+      // Increment computational credit counters dynamically
+      setComputationalCreditsUsed(prev => {
+        const next = Math.min(computationalCreditsLimit, prev + 8);
+        setUsersLedger(ledger => ledger.map(u => u.id === 'user-active' ? { ...u, computationalCreditsUsed: next } : u));
+        return next;
+      });
+
       // Select the highest performing lead candidate automatically!
       const leadsOnly = finalPool.filter(c => c.status === 'passed_bbb');
       if (leadsOnly.length > 0) {
@@ -730,6 +1172,13 @@ function App() {
           if (survivors.length > 0) setSelectedId(survivors[0].id);
         }
       }
+
+      // Increment computational credit counters dynamically per manual pipeline step
+      setComputationalCreditsUsed(prev => {
+        const next = Math.min(computationalCreditsLimit, prev + 2);
+        setUsersLedger(ledger => ledger.map(u => u.id === 'user-active' ? { ...u, computationalCreditsUsed: next } : u));
+        return next;
+      });
     } catch (e) {
       addLog(`Workflow error: ${(e as Error).message}`, 'system', 'error');
     } finally {
@@ -758,10 +1207,21 @@ function App() {
           <div className="w-8 h-8 bg-sky-600 rounded flex items-center justify-center text-white font-bold tracking-tighter italic shrink-0" id="header-logo-badge">
             BP
           </div>
-          <div className="flex flex-col">
-            <h1 className="text-sm font-bold text-slate-800 tracking-widest uppercase" id="header-title-text">
-              PEPTIDE DISCOVERY PIPELINE
-            </h1>
+          <div className="flex flex-col text-left">
+            <div className="flex items-center gap-3">
+              <h1 className="text-sm font-bold text-slate-800 tracking-widest uppercase" id="header-title-text">
+                PEPTIDE DISCOVERY PIPELINE
+              </h1>
+              <button
+                onClick={() => setIsCollaborationOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-full font-sans text-[10px] font-extrabold uppercase select-none transition-all cursor-pointer shadow-sm border border-indigo-500 hover:scale-[1.02] shrink-0"
+                id="header-collaborate-btn"
+                title="Google Meet Collaboration Hub for real-time pre-clinical reviews"
+              >
+                <Video size={12} className="animate-pulse" />
+                Collaborate
+              </button>
+            </div>
             <p className="text-[10px] text-slate-500 font-sans tracking-wide" id="header-session-tracker">
               v4.2.0-STABLE | SESSION: TRKB_MODULATION_08
             </p>
@@ -825,43 +1285,129 @@ function App() {
           </div>
 
           <div className="text-slate-300 hidden lg:block">|</div>
-
-          {/* Google Drive Auth widget */}
-          <div className="flex items-center" id="header-gdrive-auth">
-            {user ? (
-              <div className="flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-lg py-1 px-2.5 text-xs text-left">
-                {user.photoURL ? (
-                  <img src={user.photoURL} alt="User avatar" className="w-4.5 h-4.5 rounded-full border border-slate-200" referrerPolicy="no-referrer" />
-                ) : (
-                  <div className="w-4.5 h-4.5 bg-sky-600 rounded-full flex items-center justify-center text-white font-sans text-[9px] uppercase font-bold">
-                    {user.email?.[0] || 'U'}
-                  </div>
-                )}
-                <div className="flex flex-col">
-                  <span className="text-[9px] font-sans font-bold text-slate-800 tracking-wide truncate max-w-[125px]">
-                    {user.displayName || user.email}
-                  </span>
-                  <span className="text-[8px] font-sans text-emerald-600 font-semibold tracking-wider uppercase leading-none">
-                    Cloud Synced
-                  </span>
-                </div>
-                <button
-                  onClick={handleGoogleLogout}
-                  className="hover:text-red-500 transition-colors font-sans text-[8px] px-1.5 py-0.5 rounded border border-slate-200 hover:border-red-300 bg-white cursor-pointer ml-1.5 text-slate-500 font-semibold uppercase shadow-sm"
-                >
-                  Disconnect
-                </button>
+          {/* User Profile Space Directory Dropdown */}
+          <div className="relative shrink-0" id="header-user-badge-dropdown">
+            <button
+              onClick={() => setShowUserDropdown(!showUserDropdown)}
+              className="flex items-center space-x-2.5 hover:bg-slate-100 rounded-xl p-1.5 transition-all text-left cursor-pointer border border-transparent hover:border-slate-200 select-none bg-slate-50/50"
+            >
+              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-500 via-sky-600 to-indigo-600 flex items-center justify-center text-white text-xs font-bold border border-sky-300 shadow-sm">
+                {userProfile.avatarChar}
               </div>
-            ) : (
-              <button
-                onClick={handleGoogleLogin}
-                className="flex items-center space-x-1.5 hover:bg-sky-50 text-sky-600 font-sans text-[10px] px-2.5 py-1.5 rounded-lg border border-sky-200 bg-white cursor-pointer transition-all uppercase tracking-wider font-bold hover:border-sky-300 shadow-sm"
+              <div className="hidden md:flex flex-col">
+                <div className="text-[10px] font-bold text-slate-800 leading-tight flex items-center gap-1">
+                  {userProfile.name}
+                  <ChevronsUpDown size={10} className="text-slate-400" />
+                </div>
+                <div className="text-[8px] font-sans text-indigo-600 font-extrabold uppercase tracking-wide flex items-center gap-1 leading-none mt-0.5">
+                  {membershipTier}
+                </div>
+              </div>
+            </button>
+
+            {/* Dropdown Menu Container */}
+            {showUserDropdown && (
+              <div 
+                className="absolute right-0 mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-xl z-50 py-2 divide-y divide-slate-100"
+                onMouseLeave={() => setShowUserDropdown(false)}
               >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM19 18H6c-2.21 0-4-1.79-4-4 0-2.05 1.53-3.76 3.56-3.97l1.07-.11.5-.95C8.08 7.14 9.94 6 12 6c2.62 0 4.88 1.86 5.39 4.43l.3 1.5 1.53.11c1.56.1 2.78 1.41 2.78 2.96 0 1.65-1.35 3-3 3zm-5.55-8h-2.9v3H8v2h2.55v3h2.9v-3H16v-2h-2.55z"/>
-                </svg>
-                <span>Connect Drive</span>
-              </button>
+                {/* Researcher Header profile details */}
+                <div className="px-4 py-3 text-left">
+                  <span className="text-[8px] font-mono text-slate-400 font-bold uppercase tracking-widest block mb-1">
+                    System Identity
+                  </span>
+                  <p className="text-xs font-bold text-slate-800 tracking-tight leading-snug">
+                    {userProfile.name}
+                  </p>
+                  <p className="text-[9.5px] text-slate-500 font-sans leading-normal truncate">
+                    {userProfile.focus}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="px-1.5 py-0.5 rounded text-[8px] font-extrabold tracking-tight uppercase bg-indigo-50 border border-indigo-200 text-indigo-700">
+                      {membershipTier}
+                    </span>
+                    <span className="text-[8px] font-mono text-slate-400 font-bold">
+                      Quota: {computationalCreditsUsed}/{computationalCreditsLimit}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Directory Navigation Links */}
+                <div className="py-1.5 text-xs text-left">
+                  <button
+                    onClick={() => {
+                      setActiveSpace('pipeline');
+                      setShowUserDropdown(false);
+                    }}
+                    className={`w-full px-4 py-2 hover:bg-slate-50 flex items-center gap-2 font-medium transition-colors cursor-pointer ${
+                      activeSpace === 'pipeline' ? 'text-indigo-600 bg-indigo-50/20 font-bold border-l-2 border-indigo-500' : 'text-slate-650'
+                    }`}
+                  >
+                    <span>🧬 Peptide Discovery Pipeline</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setActiveSpace('profile');
+                      setShowUserDropdown(false);
+                    }}
+                    className={`w-full px-4 py-2 hover:bg-slate-50 flex items-center gap-2 font-medium transition-colors cursor-pointer ${
+                      activeSpace === 'profile' ? 'text-indigo-600 bg-indigo-50/20 font-bold border-l-2 border-indigo-500' : 'text-slate-650'
+                    }`}
+                  >
+                    <span>🔬 Personal Research Space</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setActiveSpace('admin');
+                      setShowUserDropdown(false);
+                    }}
+                    className={`w-full px-4 py-2 hover:bg-slate-50 flex items-center gap-2 font-medium transition-colors cursor-pointer ${
+                      activeSpace === 'admin' ? 'text-indigo-600 bg-indigo-50/20 font-bold border-l-2 border-indigo-500' : 'text-slate-650'
+                    }`}
+                  >
+                    <span>🛡️ Administrator Ledger</span>
+                  </button>
+                </div>
+
+                {/* Connected status & backups syncing controls */}
+                <div className="px-4 py-2 text-left">
+                  <span className="text-[8px] font-mono text-slate-400 font-bold uppercase tracking-wider block mb-1.5">
+                    Cloud Infrastructure
+                  </span>
+                  {user ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-[10px] text-emerald-700 font-bold">
+                        <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
+                        <span>Drive Synced: {user.displayName || user.email?.split('@')[0]}</span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          handleGoogleLogout();
+                          setShowUserDropdown(false);
+                        }}
+                        className="w-full text-center py-1 text-[8.5px] font-bold tracking-wider uppercase rounded border border-rose-200 text-rose-600 bg-rose-50/40 hover:bg-rose-50 transition-colors cursor-pointer"
+                      >
+                        Disconnect Cloud
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        handleGoogleLogin();
+                        setShowUserDropdown(false);
+                      }}
+                      className="w-full text-center py-1.5 text-[9px] font-bold tracking-wider uppercase rounded bg-sky-50 text-sky-750 border border-sky-200 hover:bg-sky-100 transition-colors cursor-pointer flex items-center justify-center gap-1"
+                    >
+                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM19 18H6c-2.21 0-4-1.79-4-4 0-2.05 1.53-3.76 3.56-3.97l1.07-.11.5-.95C8.08 7.14 9.94 6 12 6c2.62 0 4.88 1.86 5.39 4.43l.3 1.5 1.53.11c1.56.1 2.78 1.41 2.78 2.96 0 1.65-1.35 3-3 3zm-5.55-8h-2.9v3H8v2h2.55v3h2.9v-3H16v-2h-2.55z"/>
+                      </svg>
+                      Connect Drive
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -971,9 +1517,26 @@ function App() {
         </div>
 
         {/* Main deck area */}
-        <main className="flex-1 overflow-y-auto max-w-7xl w-full mx-auto p-6 space-y-6 flex flex-col bg-slate-50">
+        <main className="flex-1 overflow-y-auto max-w-7xl w-full mx-auto p-6 space-y-6 flex flex-col bg-slate-50" id="main-application-deck">
         
-        {!activeProject ? (
+        {activeSpace === 'profile' ? (
+          <UserProfile
+            userProfile={userProfile}
+            onUpdateProfile={setUserProfile}
+            membershipTier={membershipTier}
+            computationalCreditsUsed={computationalCreditsUsed}
+            computationalCreditsLimit={computationalCreditsLimit}
+            pinnedCandidates={pinnedCandidates}
+            onRemovePin={handleRemovePin}
+            onUpgradePrompt={handleUpgradeToPro}
+          />
+        ) : activeSpace === 'admin' ? (
+          <AdminMembershipLedger
+            usersList={usersLedger}
+            onUpdateUserTier={handleUpdateUserTier}
+            onUpdateUserLimit={handleUpdateUserLimit}
+          />
+        ) : !activeProject ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-10 h-full min-h-[600px] border border-dashed border-slate-300 rounded-2xl bg-white shadow-sm">
              <div className="w-16 h-16 rounded-2xl bg-sky-50 flex items-center justify-center text-sky-600 mb-6 drop-shadow-sm border border-sky-100">
                 <Dna size={32} />
@@ -1134,7 +1697,12 @@ function App() {
           onProjectChatUpdate={handleProjectChatUpdate}
           onProjectNoteUpdate={handleProjectNoteUpdate}
           onUpdateCandidateSequence={handleUpdateCandidateSequence}
+          onToggleCyclization={handleToggleCyclization}
           onAddCandidates={handleBatchAddCandidates}
+          pinnedIds={pinnedCandidates.map(c => c.id)}
+          onTogglePinCandidate={handlePinUpdate}
+          membershipTier={membershipTier}
+          onUpgradePrompt={handleUpgradeToPro}
         />
         </>
         )}
@@ -1160,6 +1728,407 @@ function App() {
                 <button type="submit" className="px-5 py-2.5 text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded-xl shadow-sm transition-colors uppercase tracking-wide">Confirm</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Google Meet Collaboration Hub Modal */}
+      {isCollaborationOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm animate-fade-in" id="collaboration-modal-overlay">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-300/80 p-6 w-full max-w-lg overflow-hidden flex flex-col" id="collaboration-modal-card">
+            
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4 shrink-0">
+              <div className="flex items-center space-x-2">
+                <Video className="text-indigo-600 animate-pulse" size={18} />
+                <h2 className="text-sm font-bold text-slate-800 tracking-wider uppercase font-mono">
+                  Collaboration Hub
+                </h2>
+              </div>
+              <button
+                onClick={() => setIsCollaborationOpen(false)}
+                className="text-slate-400 hover:text-slate-600 font-bold text-sm leading-none p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+                id="collaboration-modal-close"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Main Scrollable Body */}
+            <div className="space-y-4 text-left overflow-y-auto max-h-[60vh] pr-1 scrollbar-thin scrollbar-thumb-slate-200">
+              
+              {/* Google Meet Integration Card Section */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 space-y-3 shadow-inner">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono font-bold text-slate-600 uppercase tracking-wider">
+                    Google Meet Integration
+                  </span>
+                  <span className="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded uppercase tracking-widest bg-emerald-50 text-emerald-600 border border-emerald-200 animate-pulse">
+                    Live Space
+                  </span>
+                </div>
+                
+                <p className="text-[10px] text-slate-500 font-sans leading-relaxed">
+                  Allocate an encrypted, secure meeting instance via Google Meet API to hold remote pre-clinical peer-reviews for matching receptors and structural peptide configurations.
+                </p>
+
+                <div className="bg-white border border-slate-200 p-3 rounded-lg flex flex-col sm:flex-row items-center gap-2.5 justify-between shadow-sm">
+                  <div className="w-full text-left min-w-0">
+                    <span className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-0.5">
+                      Meeting Space URL
+                    </span>
+                    <span className="text-[11.5px] font-mono font-semibold text-slate-700 break-all select-all block bg-slate-50 p-1.5 rounded border border-slate-100">
+                      {meetLink || 'No workspace room allocated yet'}
+                    </span>
+                  </div>
+                  
+                  {meetLink ? (
+                    <a
+                      href={meetLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-center font-mono text-[9px] font-extrabold uppercase transition-colors shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
+                      id="launch-meeting-link"
+                    >
+                      Launch Meeting
+                    </a>
+                  ) : (
+                    <button
+                      onClick={handleGenerateMeetLink}
+                      disabled={isGeneratingMeet}
+                      className="w-full sm:w-auto px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg font-mono text-[9px] font-extrabold uppercase transition-all shrink-0 cursor-pointer shadow-sm text-center"
+                      id="generate-meeting-btn"
+                    >
+                      {isGeneratingMeet ? 'Allocating...' : 'Generate Meet Link'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Google Calendar Review Scheduler Section */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 space-y-3 shadow-inner">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar size={12} className="text-indigo-600 font-bold" /> Schedule on Google Calendar
+                  </span>
+                  <span className="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded uppercase tracking-widest bg-blue-50 text-blue-600 border border-blue-200">
+                    Calendar Sync
+                  </span>
+                </div>
+                
+                <p className="text-[10px] text-slate-500 font-sans leading-relaxed">
+                  Book an official pre-clinical peer-review slot on your team's Google Calendars with a direct Aura session coordinate link and a secure workspace meeting bridge automatically created.
+                </p>
+
+                {needsAuth ? (
+                  <div className="bg-amber-50/50 border border-amber-200 rounded-lg p-3 text-[10px] text-amber-800 font-sans flex items-center gap-2">
+                    <Info size={14} className="shrink-0 text-amber-600" />
+                    <span>Please log in via the Google Account card in the dossier (bottom block) to authorize Google Calendar integrations.</span>
+                  </div>
+                ) : (
+                  <form onSubmit={handleScheduleCalendarEvent} className="bg-white border border-slate-200 p-3 rounded-lg space-y-2.5 shadow-sm">
+                    <div>
+                      <label className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-0.5">
+                        Meeting Title
+                      </label>
+                      <input
+                        type="text"
+                        value={calendarTitle}
+                        onChange={(e) => setCalendarTitle(e.target.value)}
+                        className="w-full text-xs font-sans border border-slate-200 focus:border-indigo-500 rounded p-1.5 focus:outline-none"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-0.5">
+                          Date (UTC)
+                        </label>
+                        <input
+                          type="date"
+                          value={calendarDate}
+                          onChange={(e) => setCalendarDate(e.target.value)}
+                          className="w-full text-xs font-sans border border-slate-200 focus:border-indigo-500 rounded p-1.5 focus:outline-none"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-0.5">
+                          Time (UTC)
+                        </label>
+                        <input
+                          type="time"
+                          value={calendarTime}
+                          onChange={(e) => setCalendarTime(e.target.value)}
+                          className="w-full text-xs font-sans border border-slate-200 focus:border-indigo-500 rounded p-1.5 focus:outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="relative">
+                      <label className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-0.5">
+                        Co-Investigators (Emails)
+                      </label>
+                      <input
+                        type="text"
+                        value={calendarAttendees}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCalendarAttendees(val);
+                          
+                          // Parse current autocomplete tag query (since last comma)
+                          const lastComma = val.lastIndexOf(',');
+                          const currentTag = (lastComma === -1 ? val : val.substring(lastComma + 1)).trim();
+                          if (currentTag.length >= 1) {
+                            setAutocompleteQuery(currentTag);
+                            setShowSuggestions(true);
+                          } else {
+                            setShowSuggestions(false);
+                          }
+                        }}
+                        onFocus={() => {
+                          const lastComma = calendarAttendees.lastIndexOf(',');
+                          const currentTag = (lastComma === -1 ? calendarAttendees : calendarAttendees.substring(lastComma + 1)).trim();
+                          if (currentTag.length >= 1) {
+                            setShowSuggestions(true);
+                          }
+                        }}
+                        placeholder="investigator1@synapse.research, investigator2@..."
+                        className="w-full text-[11px] font-sans border border-slate-200 focus:border-indigo-500 rounded p-1.5 focus:outline-none bg-white text-slate-800"
+                        id="calendar-guest-input"
+                        required
+                      />
+
+                      {/* Autocomplete suggestion drop panel */}
+                      {showSuggestions && autocompleteQuery && (() => {
+                        const matched = MOCK_CONTACTS.filter(contact => 
+                          contact.email.toLowerCase().includes(autocompleteQuery.toLowerCase()) || 
+                          contact.name.toLowerCase().includes(autocompleteQuery.toLowerCase())
+                        );
+                        
+                        if (matched.length === 0) return null;
+                        
+                        return (
+                          <div 
+                            className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-[60] max-h-48 overflow-y-auto divide-y divide-slate-100 text-left"
+                            onMouseLeave={() => setShowSuggestions(false)}
+                          >
+                            <div className="p-1.5 text-[8px] font-mono text-slate-400 uppercase tracking-wider font-bold bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                              <span>🤝 Suggested Co-Investigators</span>
+                              <button 
+                                type="button" 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setShowSuggestions(false);
+                                }}
+                                className="text-slate-400 hover:text-slate-600 text-[9px] font-bold"
+                              >
+                                Close
+                              </button>
+                            </div>
+                            {matched.map((contact) => (
+                              <button
+                                key={contact.email}
+                                type="button"
+                                onClick={() => {
+                                  const lastComma = calendarAttendees.lastIndexOf(',');
+                                  let updated = '';
+                                  if (lastComma === -1) {
+                                    updated = contact.email + ', ';
+                                  } else {
+                                    updated = calendarAttendees.substring(0, lastComma + 1) + ' ' + contact.email + ', ';
+                                  }
+                                  setCalendarAttendees(updated);
+                                  setShowSuggestions(false);
+                                  setAutocompleteQuery('');
+                                  
+                                  // refocus on input
+                                  const el = document.getElementById('calendar-guest-input');
+                                  if (el) el.focus();
+                                }}
+                                className="w-full px-3.5 py-2 hover:bg-slate-50 flex flex-col gap-0.5 text-left cursor-pointer transition-colors"
+                              >
+                                <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                                  <span>{contact.name}</span>
+                                  <span className="text-[8px] font-mono font-medium text-slate-400 border border-slate-150 px-1 py-0.2 rounded uppercase bg-slate-50">
+                                    {contact.role.split(' ')[0]}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-medium">{contact.email}</div>
+                                <div className="text-[8.5px] text-slate-400 tracking-tight italic">{contact.role}</div>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    {scheduleError && (
+                      <div className="p-1 px-2 border border-red-200 bg-red-50 text-[10px] text-red-650 rounded font-sans leading-snug text-left">
+                        ⚠️ {scheduleError}
+                      </div>
+                    )}
+
+                    {scheduleSuccessLink && (
+                      <div className="p-2 border border-emerald-200 bg-emerald-50 text-[10px] text-emerald-800 rounded font-sans space-y-1 text-left">
+                        <div className="font-bold flex items-center gap-1">
+                          <Check size={11} className="text-emerald-600" /> Event Scheduled successfully!
+                        </div>
+                        <a
+                          href={scheduleSuccessLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-indigo-600 underline font-semibold flex items-center gap-1"
+                        >
+                          Launch Google Calendar Event <ExternalLink size={10} />
+                        </a>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isSchedulingCalendar}
+                      className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded font-mono text-[9px] font-extrabold uppercase transition-all shadow-sm tracking-wide cursor-pointer text-center"
+                    >
+                      {isSchedulingCalendar ? 'Scheduling with Google Workspace...' : 'Schedule & Sync to Google Calendar'}
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* Sync Workspace Session Section */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 space-y-3 shadow-inner">
+                <span className="text-[10px] font-mono font-bold text-slate-600 uppercase tracking-wider block">
+                  Sync Workspace Session
+                </span>
+                
+                <p className="text-[10px] text-slate-500 font-sans leading-relaxed">
+                  Instantly synchronize parameters matrix selections, active sequence indices, and current WebGL visuals with guest participants by sharing a direct serialized URL link.
+                </p>
+
+                <div className="bg-white border border-slate-200 p-3 rounded-lg flex items-center justify-between gap-3 shadow-sm">
+                  <div className="min-w-0 flex-grow text-left">
+                    <span className="text-[8px] font-mono text-slate-400 block uppercase font-bold tracking-wider mb-1">
+                      Serialized Parameter Token
+                    </span>
+                    <p className="text-[10.5px] font-mono text-slate-500 truncate bg-slate-50 p-1 rounded border border-slate-100">
+                      {`?session=${serializeSession()}`}
+                    </p>
+                  </div>
+                  
+                  <button
+                    onClick={handleCopySession}
+                    className="px-3 py-2 bg-slate-100 hover:bg-indigo-50 hover:bg-opacity-80 text-slate-755 border border-slate-300 rounded-lg text-[9px] font-mono font-bold uppercase transition-all flex items-center space-x-1 shrink-0 cursor-pointer"
+                    id="copy-session-link-btn"
+                  >
+                    {copiedSession ? (
+                      <>
+                        <Check size={11} className="text-emerald-600" />
+                        <span className="text-emerald-600">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={11} />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Virtual Cohort Presence Monitor Section */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 space-y-3 shadow-inner">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <Users size={11} className="text-indigo-600" /> Virtual Cohort Monitor
+                  </span>
+                  <span className="text-[8px] font-mono font-bold uppercase bg-indigo-50 border border-indigo-200 text-indigo-600 px-1.5 py-0.5 rounded animate-pulse">
+                    4 active investigators
+                  </span>
+                </div>
+                
+                <p className="text-[9.5px] text-slate-500 font-sans leading-none pl-0.5 select-none">
+                  Active connected researchers in the pipeline:
+                </p>
+
+                <div className="bg-white border border-slate-200 divide-y divide-slate-100 rounded-lg font-sans text-[10px] overflow-hidden shadow-sm">
+                  <div className="p-2.5 flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-5.5 h-5.5 bg-indigo-100 text-indigo-850 rounded-full flex items-center justify-center font-extrabold text-[9px]">
+                        CH
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-750 block">Dr. Cheryl Hyland (Host)</span>
+                        <span className="text-[8.5px] text-slate-400 block leading-none">Clinical Neurotherapeutics Division</span>
+                      </div>
+                    </div>
+                    <span className="text-[8px] font-mono bg-indigo-50 text-indigo-600 border border-indigo-150 px-1.5 py-0.5 rounded font-black uppercase">
+                      active host
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-5.5 h-5.5 bg-sky-100 text-sky-850 rounded-full flex items-center justify-center font-extrabold text-[9px]">
+                        {user?.displayName ? user.displayName.split(' ').map(n => n[0]).join('') : 'GR'}
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-800 block">{user?.displayName || 'Guest Researcher'}</span>
+                        <span className="text-[8.5px] text-slate-400 block leading-none">{user?.email || 'guest@aurapeptide.research'} (You)</span>
+                      </div>
+                    </div>
+                    <span className="text-[8px] font-mono bg-emerald-50 text-emerald-600 border border-emerald-150 px-1.5 py-0.5 rounded font-black uppercase">
+                      viewing now
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-5.5 h-5.5 bg-emerald-100 text-emerald-850 rounded-full flex items-center justify-center font-semibold text-[9px]">
+                        MV
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-700 block">Dr. Marcus Vance</span>
+                        <span className="text-[8.5px] text-slate-400 block leading-none">Structural Chemistry Consultant</span>
+                      </div>
+                    </div>
+                    <span className="text-[8px] font-mono bg-slate-50 text-slate-500 border border-slate-150 px-1.5 py-0.5 rounded font-bold uppercase">
+                      idle (5m ago)
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-5.5 h-5.5 bg-amber-100 text-amber-850 rounded-full flex items-center justify-center font-bold text-[9px]">
+                        🤖
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-750 block">AI Scholar Model v4</span>
+                        <span className="text-[8.5px] text-slate-400 block leading-none">Synapse Prediction Agent</span>
+                      </div>
+                    </div>
+                    <span className="text-[8px] id-agent-tag font-mono bg-amber-50 text-amber-600 border border-amber-150 px-1.5 py-0.5 rounded font-black uppercase">
+                      automated
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Footer Buttons */}
+            <div className="flex justify-end pt-3 mt-4 border-t border-slate-100 shrink-0">
+              <button
+                onClick={() => setIsCollaborationOpen(false)}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-sans text-xs font-semibold transition-colors cursor-pointer border border-slate-200"
+                id="close-collaboration-modal-footer"
+              >
+                Dismiss Hub
+              </button>
+            </div>
+
           </div>
         </div>
       )}

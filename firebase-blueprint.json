@@ -1,0 +1,44 @@
+{
+  "entities": {
+    "Project": {
+      "title": "AuraProject",
+      "description": "Pre-clinical peptide discovery pipeline workspace",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "description": "Unique identifier of the project"
+        },
+        "project_name": {
+          "type": "string",
+          "description": "Custom name of the project"
+        },
+        "date_created": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation ISO-8601 timestamp"
+        },
+        "date_modified": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modified ISO-8601 timestamp"
+        },
+        "owner_id": {
+          "type": "string",
+          "description": "UID of the owner user"
+        },
+        "is_archived": {
+          "type": "boolean",
+          "description": "Whether the project has been archived"
+        }
+      },
+      "required": ["project_id", "project_name", "date_created", "date_modified", "owner_id"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": "Project",
+      "description": "User pre-clinical research projects"
+    }
+  }
+}
