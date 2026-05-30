@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { PeptideCandidate, PipelineParams, AuraProject, ChatMessage } from '../types';
 import { User } from 'firebase/auth';
 import { exportPipelineReport, exportSinglePeptideDossier, exportAllLeadsZip } from '../lib/googleDriveService';
+import { DiscoveryPipeline } from '../lib/DiscoveryPipeline';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { 
@@ -24,8 +25,10 @@ import {
   ClipboardList,
   Database,
   Mic,
+  MicOff,
   Volume2,
-  Download
+  Download,
+  Upload
 } from 'lucide-react';
 import { 
   BarChart as RechartsBarChart, 
@@ -39,6 +42,8 @@ import {
 } from 'recharts';
 import { motion } from 'motion/react';
 import { ThreeDModel } from './ThreeDModel';
+import { calculateMolecularMass, calculateNetCharge, calculateGravyHydrophobicity, calculateMPOScores } from '../lib/bioinformatics';
+import { MPORadarChart } from './MPORadarChart';
 
 const COLORS = [
   '#ef4444', // 0-20
@@ -86,6 +91,122 @@ const MotionBarShape = (props: any) => {
   );
 };
 
+interface AminoAcidInfo {
+  code: string;       // 1-letter code
+  name: string;       // 3-letter code
+  fullName: string;   // Full name
+  group: 'Hydrophobic' | 'Basic' | 'Acidic' | 'Polar';
+  color: string;      // Tailwind class codes
+}
+
+const AMINO_ACID_CLASSES: AminoAcidInfo[] = [
+  { code: 'A', name: 'ALA', fullName: 'Alanine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'G', name: 'GLY', fullName: 'Glycine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'V', name: 'VAL', fullName: 'Valine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'L', name: 'LEU', fullName: 'Leucine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'I', name: 'ILE', fullName: 'Isoleucine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'P', name: 'PRO', fullName: 'Proline', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'F', name: 'PHE', fullName: 'Phenylalanine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'W', name: 'TRP', fullName: 'Tryptophan', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'M', name: 'MET', fullName: 'Methionine', group: 'Hydrophobic', color: 'text-amber-400 border-amber-500/20 bg-amber-500/5' },
+  { code: 'K', name: 'LYS', fullName: 'Lysine', group: 'Basic', color: 'text-blue-400 border-blue-500/20 bg-blue-500/5' },
+  { code: 'R', name: 'ARG', fullName: 'Arginine', group: 'Basic', color: 'text-blue-400 border-blue-500/20 bg-blue-500/5' },
+  { code: 'H', name: 'HIS', fullName: 'Histidine', group: 'Basic', color: 'text-blue-400 border-blue-500/20 bg-blue-500/5' },
+  { code: 'D', name: 'ASP', fullName: 'Aspartate', group: 'Acidic', color: 'text-red-405 border-red-500/20 bg-red-500/5' },
+  { code: 'E', name: 'GLU', fullName: 'Glutamate', group: 'Acidic', color: 'text-red-405 border-red-500/20 bg-red-500/5' },
+  { code: 'N', name: 'ASN', fullName: 'Asparagine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' },
+  { code: 'Q', name: 'GLN', fullName: 'Glutamine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' },
+  { code: 'S', name: 'SER', fullName: 'Serine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' },
+  { code: 'T', name: 'THR', fullName: 'Threonine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' },
+  { code: 'Y', name: 'TYR', fullName: 'Tyrosine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' },
+  { code: 'C', name: 'CYS', fullName: 'Cysteine', group: 'Polar', color: 'text-emerald-400 border-emerald-500/20 bg-emerald-500/5' }
+];
+
+export const base64ToArrayBuffer = (base64: string): ArrayBuffer => {
+  if (typeof window === 'undefined' || !window.atob) {
+    return new ArrayBuffer(0);
+  }
+  const binaryString = window.atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes.buffer;
+};
+
+export const decodePCMToAudioBuffer = (audioCtx: AudioContext, base64Data: string, sampleRate: number = 24000): AudioBuffer => {
+  if (typeof window === 'undefined' || !window.atob) {
+    return audioCtx.createBuffer(1, 1, sampleRate);
+  }
+  const binaryString = window.atob(base64Data);
+  const len = binaryString.length;
+  const numSamples = len / 2;
+  const float32Data = new Float32Array(numSamples);
+  
+  for (let i = 0; i < numSamples; i++) {
+    const byte0 = binaryString.charCodeAt(i * 2);
+    const byte1 = binaryString.charCodeAt(i * 2 + 1);
+    let val = byte0 | (byte1 << 8);
+    if (val & 0x8000) {
+      val |= ~0xFFFF;
+    }
+    float32Data[i] = val / 32768;
+  }
+  
+  const buffer = audioCtx.createBuffer(1, numSamples, sampleRate);
+  buffer.copyToChannel(float32Data, 0);
+  return buffer;
+};
+
+export const downsampleAudio = (buffer: Float32Array, inputSampleRate: number, outputSampleRate: number): Float32Array => {
+  if (inputSampleRate === outputSampleRate) {
+    return buffer;
+  }
+  const sampleRateRatio = inputSampleRate / outputSampleRate;
+  const newLength = Math.round(buffer.length / sampleRateRatio);
+  const result = new Float32Array(newLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
+    let staticAccum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
+      staticAccum += buffer[i];
+      count++;
+    }
+    result[offsetResult] = count > 0 ? staticAccum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+};
+
+export const float32ToInt16PCM = (float32Array: Float32Array): ArrayBuffer => {
+  const buffer = new ArrayBuffer(float32Array.length * 2);
+  const view = new DataView(buffer);
+  let offset = 0;
+  for (let i = 0; i < float32Array.length; i++, offset += 2) {
+    let s = Math.max(-1, Math.min(1, float32Array[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  return buffer;
+};
+
+export const base64EncodeBuffer = (buffer: ArrayBuffer): string => {
+  if (typeof window === 'undefined' || !window.btoa) {
+    return '';
+  }
+  let binary = "";
+  const bytes = new Uint8Array(buffer);
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary);
+};
+
 export interface DossierSectionProps {
   candidates: PeptideCandidate[];
   selectedId: string | null;
@@ -97,6 +218,8 @@ export interface DossierSectionProps {
   activeProject?: AuraProject | null;
   onProjectChatUpdate?: (chat: ChatMessage) => void;
   onProjectNoteUpdate?: (peptideId: string, note: string) => void;
+  onUpdateCandidateSequence?: (id: string, sequence: string) => void;
+  onAddCandidates?: (newCandidates: PeptideCandidate[]) => void;
 }
 
 export const DossierSection: React.FC<DossierSectionProps> = ({
@@ -109,11 +232,14 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   onTriggerGoogleLogin,
   activeProject,
   onProjectChatUpdate,
-  onProjectNoteUpdate
+  onProjectNoteUpdate,
+  onUpdateCandidateSequence,
+  onAddCandidates
 }) => {
   const [filter, setFilter] = useState<'all' | 'passed_bbb' | 'failed_bbb' | 'sorted_out'>('all');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'default' | 'efficacy' | 'affinity' | 'bbb'>('default');
+  const [sortBy, setSortBy] = useState<'default' | 'efficacy' | 'affinity' | 'bbb' | 'mass' | 'charge' | 'hydrophobicity'>('default');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [syncSort, setSyncSort] = useState(true);
   const [researchBrief, setResearchBrief] = useState<string | null>(null);
   const [isLoadingBrief, setIsLoadingBrief] = useState(false);
@@ -121,6 +247,16 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const [activeRightTab, setActiveRightTab] = useState<'dossier' | 'analytics' | 'comparison' | 'alphafold'>('analytics');
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [hoveredCell, setHoveredCell] = useState<{ mw: string, eff: string, candidates: PeptideCandidate[] } | null>(null);
+  const [activeResidueIndex, setActiveResidueIndex] = useState<number | null>(null);
+
+  // High-throughput batch uploading states
+  const [isBatchProcessing, setIsBatchProcessing] = useState(false);
+  const [batchTotal, setBatchTotal] = useState(0);
+  const [batchProcessed, setBatchProcessed] = useState(0);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchSuccess, setBatchSuccess] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Sync sorting automatically whenever the pipeline completes a new run
   useEffect(() => {
@@ -278,6 +414,278 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportFASTA = () => {
+    if (processedCandidates.length === 0) return;
+    
+    // Normalize Project ID for headers - replace spaces with underscores, fallback if none
+    const projId = activeProject?.project_id ? activeProject.project_id.replace(/\s+/g, '_') : 'AURA_PROJECT';
+    
+    // Construct structural biology formatted FASTA entries using strictly conformant biology syntax (LF endings)
+    const fastaLines = processedCandidates.map(c => {
+      const kdVal = c.binding_affinity_kd !== null ? `${c.binding_affinity_kd.toFixed(1)}nM` : 'Pending';
+      const chargeVal = c.charge > 0 ? `+${c.charge}` : `${c.charge}`;
+      return `>${projId}_${c.id} [Kd=${kdVal}, Charge=${chargeVal}]\n${c.sequence}`;
+    });
+    
+    // Add critical trailing newline to prevent parse failures in standard modeling engines
+    const fastaContent = fastaLines.join('\n') + '\n';
+    
+    const blob = new Blob([fastaContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `peptide_library_${projId}_${new Date().toISOString().split('T')[0]}.fasta`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Batch Ingestion and high-throughput parsing logic
+  const parseFASTA = (text: string): string[] => {
+    const sequences: string[] = [];
+    const lines = text.split(/\r?\n/);
+    let currentSeq = '';
+    
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('>')) {
+        if (currentSeq) {
+          sequences.push(currentSeq);
+          currentSeq = '';
+        }
+      } else {
+        const cleanLine = trimmed.replace(/[^A-Z]/gi, '').toUpperCase();
+        currentSeq += cleanLine;
+      }
+    }
+    if (currentSeq) {
+      sequences.push(currentSeq);
+    }
+    return sequences.filter(s => s.length >= 4);
+  };
+
+  const parseCSV = (text: string): string[] => {
+    const sequences: string[] = [];
+    const lines = text.split(/\r?\n/);
+    if (lines.length === 0) return [];
+    
+    const headers = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/['"']/g, ''));
+    let seqColIndex = headers.findIndex(h => h.includes('sequence') || h.includes('seq') || h === 'peptide');
+    
+    if (seqColIndex === -1) {
+      const sampleRows = lines.slice(0, Math.min(5, lines.length)).map(l => l.split(','));
+      let maxValidCount = -1;
+      let fallbackColIdx = 0;
+      
+      const colCount = sampleRows[0]?.length || 0;
+      for (let colIdx = 0; colIdx < colCount; colIdx++) {
+        let validCount = 0;
+        for (const row of sampleRows) {
+          if (!row || row.length <= colIdx) continue;
+          const val = row[colIdx]?.trim().replace(/['"']/g, '') || '';
+          if (val && /^[ARNDCQEGHILKMFPSTWYV]+$/i.test(val)) {
+            validCount++;
+          }
+        }
+        if (validCount > maxValidCount) {
+          maxValidCount = validCount;
+          fallbackColIdx = colIdx;
+        }
+      }
+      seqColIndex = fallbackColIdx;
+    }
+    
+    const startsWithHeader = headers.some(h => h.includes('sequence') || h.includes('seq') || h === 'peptide' || h.includes('status') || h.includes('affinity') || h.includes('kd'));
+    const startRow = startsWithHeader ? 1 : 0;
+    
+    for (let i = startRow; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const cols = line.split(',');
+      if (cols.length > seqColIndex) {
+        const pSeq = cols[seqColIndex].trim().replace(/['"']/g, '').replace(/[^A-Z]/gi, '').toUpperCase();
+        if (pSeq && pSeq.length >= 4) {
+          sequences.push(pSeq);
+        }
+      }
+    }
+    
+    return sequences;
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (!isBatchProcessing) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = () => {
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isBatchProcessing) return;
+    
+    const files = e.dataTransfer.files;
+    if (files && files.length > 0) {
+      processFile(files[0]);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      processFile(files[0]);
+    }
+    // reset selection for future triggering
+    if (e.target) {
+      e.target.value = '';
+    }
+  };
+
+  const processFile = (file: File) => {
+    const reader = new FileReader();
+    setBatchError(null);
+    setBatchSuccess(null);
+    
+    reader.onload = (event) => {
+      const text = event.target?.result as string;
+      if (!text) {
+        setBatchError("Could not retrieve file content stream.");
+        return;
+      }
+      
+      let parsedSequences: string[] = [];
+      const fileName = file.name.toLowerCase();
+      if (fileName.endsWith('.csv')) {
+        parsedSequences = parseCSV(text);
+      } else if (fileName.endsWith('.fasta') || fileName.endsWith('.fa')) {
+        parsedSequences = parseFASTA(text);
+      } else {
+        if (text.includes('>')) {
+          parsedSequences = parseFASTA(text);
+        } else if (text.includes(',')) {
+          parsedSequences = parseCSV(text);
+        } else {
+          parsedSequences = text
+            .split(/\r?\n/)
+            .map(l => l.trim().replace(/[^A-Z]/gi, '').toUpperCase())
+            .filter(l => l.length >= 4);
+        }
+      }
+      
+      if (parsedSequences.length === 0) {
+        setBatchError("Could not extract any standard peptide sequence residues (A-Z) >= 4mer length.");
+        return;
+      }
+      
+      startBatchProcessing(parsedSequences);
+    };
+    reader.readAsText(file);
+  };
+
+  const startBatchProcessing = async (sequences: string[]) => {
+    setIsBatchProcessing(true);
+    setBatchTotal(sequences.length);
+    setBatchProcessed(0);
+    setBatchError(null);
+    setBatchSuccess(null);
+    
+    const newCandidates: PeptideCandidate[] = [];
+    let index = 0;
+    
+    const processTick = () => {
+      if (index >= sequences.length) {
+        // Complete full batch insertion locally (just in case)
+        if (onAddCandidates) {
+          onAddCandidates(newCandidates);
+        }
+        
+        // Screening cohort auto-sort: Descending order by efficacy
+        setTimeout(() => {
+          setSortBy('efficacy');
+          setSortOrder('desc');
+          setIsBatchProcessing(false);
+          setBatchSuccess(`Successfully screened and indexed ${sequences.length} peptide trajectories.`);
+        }, 150);
+        return;
+      }
+      
+      const seq = sequences[index];
+      const cleanSeq = seq.replace(/[^A-Z]/gi, '').toUpperCase();
+      
+      const mass = calculateMolecularMass(cleanSeq);
+      const charge = calculateNetCharge(cleanSeq);
+      const hydrophobicity = calculateGravyHydrophobicity(cleanSeq);
+      
+      // Predict KD structural affinity binding (simulated standard range 10-500nM)
+      const rawKd = parseFloat((Math.random() * 490 + 10).toFixed(2));
+      const passedKd = rawKd < params.kdThreshold;
+      
+      // Microfluidic Conjugation Vehicle
+      const hasVehicle = params.vehicleType !== 'None';
+      const displaySequence = hasVehicle ? `${params.vehicleType}-${cleanSeq}` : cleanSeq;
+      
+      // BBB transcellular bypass rate
+      let bbbRate = 0;
+      if (hasVehicle) {
+        bbbRate = parseFloat((Math.random() * 23.5 + 75.0).toFixed(1));
+      } else {
+        bbbRate = parseFloat((Math.random() * 2.4 + 0.1).toFixed(1));
+      }
+      const passedBbb = bbbRate > params.bbbThreshold;
+      
+      let status: PeptideCandidate['status'] = 'raw';
+      if (!passedKd) {
+        status = 'sorted_out';
+      } else if (passedBbb) {
+        status = 'passed_bbb';
+      } else {
+        status = 'failed_bbb';
+      }
+      
+      // Calculate clinical-efficacy outcome weighting
+      const affinityScore = Math.max(0, Math.min(100, 100 * (1 - (rawKd - 10) / 240)));
+      const permeabilityScore = Math.max(0, Math.min(100, bbbRate));
+      const weightedScore = (affinityScore * 0.4) + (permeabilityScore * 0.6);
+      const inVivoEfficacy = Math.round(weightedScore);
+      
+      const item: PeptideCandidate = {
+        id: `PEPTIDE-B${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+        sequence: displaySequence,
+        originalSequence: cleanSeq,
+        binding_affinity_kd: rawKd,
+        has_delivery_vehicle: hasVehicle,
+        delivery_vehicle_type: params.vehicleType,
+        bbb_permeability_rate: bbbRate,
+        status: status,
+        charge: charge,
+        hydrophobicity: hydrophobicity,
+        molWeight: mass,
+        in_vivo_efficacy: inVivoEfficacy
+      };
+      
+      newCandidates.push(item);
+      
+      // Incrementally update candidate list view
+      if (onAddCandidates) {
+        onAddCandidates([item]);
+      }
+      
+      setBatchProcessed(prev => prev + 1);
+      index++;
+      
+      setTimeout(processTick, 35); // 35ms per candidate sequence creates a highly-responsive live streaming viewport
+    };
+    
+    processTick();
+  };
+
   // Notes state for active candidate
   const [peptideNote, setPeptideNote] = useState('');
   
@@ -297,60 +705,324 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
     }
   };
 
-  // Chat conversation state for active candidate
   const [chatInput, setChatInput] = useState('');
   const fallbackChatLog = useState<{ sender: 'user' | 'scholar'; text: string; timestamp?: string }[]>([]);
   const chatLog = activeProject ? activeProject.transcript_history : fallbackChatLog[0];
   const setFallbackChatLog = fallbackChatLog[1];
   const [isSendingChat, setIsSendingChat] = useState(false);
-  const [isListening, setIsListening] = useState(false);
-  const recognitionRef = useRef<any>(null);
-  const synthRef = useRef<any>(window.speechSynthesis);
+
+  // Gemini Multimodal Live API WebSocket state & references
+  const [liveSyncState, setLiveSyncState] = useState<'Disconnected' | 'Connecting' | 'Live Sync Active'>('Disconnected');
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const micNodeRef = useRef<any>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const nextPlayTimeRef = useRef<number>(0);
+
+  const cleanupLiveSync = () => {
+    setLiveSyncState('Disconnected');
+    
+    if (liveWsRef.current) {
+      try { liveWsRef.current.close(); } catch (_) {}
+      liveWsRef.current = null;
+    }
+    if (micNodeRef.current) {
+      try { micNodeRef.current.disconnect(); } catch (_) {}
+      micNodeRef.current = null;
+    }
+    if (micStreamRef.current) {
+      try {
+        micStreamRef.current.getTracks().forEach(track => track.stop());
+      } catch (_) {}
+      micStreamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try { audioContextRef.current.close(); } catch (_) {}
+      audioContextRef.current = null;
+    }
+  };
+
+  const startLiveSync = async () => {
+    try {
+      setLiveSyncState('Connecting');
+
+      // 1. Guard check for missing Gemini API key credentials gracefully
+      let geminiApiKey: string | undefined = undefined;
+      try {
+        geminiApiKey = ((import.meta as any).env && (import.meta as any).env.VITE_GEMINI_API_KEY) || (window as any).VITE_GEMINI_API_KEY;
+      } catch (_) {}
+
+      let isBackendKeyActive = false;
+      try {
+        const healthRes = await fetch('/api/health');
+        if (healthRes.ok) {
+          const healthData = await healthRes.json();
+          isBackendKeyActive = !!healthData.apiActive;
+        }
+      } catch (err) {
+        console.warn("[LiveSync] Failed to verify API key status from backend health check:", err);
+      }
+
+      if (!geminiApiKey && !isBackendKeyActive) {
+        console.warn("[LiveSync] Missing Gemini API key variable. WebSocket initialization aborted to prevent exceptions.");
+        setLiveSyncState('Disconnected');
+        
+        const keyWarning: ChatMessage = {
+          id: Math.random().toString(),
+          sender: 'scholar',
+          text: "⚠️ **Live Sync Connection Aborted**: A valid `GEMINI_API_KEY` is not defined in the workspace environment or Server secrets. Please mount your key via the AI Studio Settings to activate the real-time Multimodal Live AI co-pilot.",
+          timestamp: new Date().toISOString()
+        };
+        
+        if (activeProject && onProjectChatUpdate) {
+          onProjectChatUpdate(keyWarning);
+        } else {
+          setFallbackChatLog(prev => [...prev, keyWarning]);
+        }
+        return;
+      }
+
+      // 2. Safely initialize AudioContext
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        console.warn("[LiveSync] AudioContext API is unsupported or disabled in the current browser frame configuration.");
+        setLiveSyncState('Disconnected');
+        return;
+      }
+
+      const audioCtx = new AudioCtx({ sampleRate: 16000 });
+      audioContextRef.current = audioCtx;
+      nextPlayTimeRef.current = audioCtx.currentTime;
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          channelCount: 1,
+        }
+      });
+      micStreamRef.current = stream;
+
+      const sourceNode = audioCtx.createMediaStreamSource(stream);
+      const micNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      micNodeRef.current = micNode;
+
+      sourceNode.connect(micNode);
+      micNode.connect(audioCtx.destination);
+
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${protocol}//${window.location.host}/api/live-ws`;
+      const ws = new WebSocket(wsUrl);
+      liveWsRef.current = ws;
+
+      ws.onopen = () => {
+        setLiveSyncState('Live Sync Active');
+        const syncMsg: ChatMessage = {
+          id: Math.random().toString(),
+          sender: 'scholar',
+          text: "🚀 **Live Sync Active**: Professional Biotech Computational Research Co-Pilot engaged. Audio channel synced. Speak naturally to Mutate, Screen, or ask questions.",
+          timestamp: new Date().toISOString()
+        };
+        if (activeProject && onProjectChatUpdate) {
+          onProjectChatUpdate(syncMsg);
+        } else {
+          setFallbackChatLog(prev => [...prev, syncMsg]);
+        }
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          
+          if (message.audio) {
+            const base64pcm = message.audio;
+            const audioBuffer = decodePCMToAudioBuffer(audioCtx, base64pcm, 24000);
+            
+            let playTime = nextPlayTimeRef.current;
+            if (playTime < audioCtx.currentTime) {
+              playTime = audioCtx.currentTime + 0.05;
+            }
+            
+            const source = audioCtx.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(audioCtx.destination);
+            source.start(playTime);
+            nextPlayTimeRef.current = playTime + audioBuffer.duration;
+          }
+
+          if (message.interrupted) {
+            nextPlayTimeRef.current = audioCtx.currentTime;
+          }
+
+          if (message.toolCall) {
+            const { functionCalls } = message.toolCall;
+            if (functionCalls) {
+              for (const call of functionCalls) {
+                console.log("[LiveSync] Executing toolCall:", call);
+                
+                if (call.name === "mutate_position") {
+                  const { position, residue } = call.args;
+                  let singleLetter = String(residue).trim();
+                  const aminoMap: Record<string, string> = {
+                    'ala': 'A', 'arg': 'R', 'asn': 'N', 'asp': 'D', 'cys': 'C', 'gln': 'Q', 'glu': 'E', 'gly': 'G', 'his': 'H',
+                    'ile': 'I', 'leu': 'L', 'lys': 'K', 'met': 'M', 'phe': 'F', 'pro': 'P', 'ser': 'S', 'thr': 'T', 'trp': 'W',
+                    'tyr': 'Y', 'val': 'V',
+                    'alanine': 'A', 'arginine': 'R', 'asparagine': 'N', 'aspartate': 'D', 'aspartic acid': 'D', 'cysteine': 'C',
+                    'glutamine': 'Q', 'glutamate': 'E', 'glutamic acid': 'E', 'glycine': 'G', 'histidine': 'H', 'isoleucine': 'I',
+                    'leucine': 'L', 'lysine': 'K', 'methionine': 'M', 'phenylalanine': 'F', 'proline': 'P', 'serine': 'S',
+                    'threonine': 'T', 'tryptophan': 'W', 'tyrosine': 'Y', 'valine': 'V'
+                  };
+                  if (singleLetter.length > 1) {
+                    singleLetter = aminoMap[singleLetter.toLowerCase()] || singleLetter[0].toUpperCase();
+                  } else {
+                    singleLetter = singleLetter.toUpperCase();
+                  }
+
+                  if (selectedCandidate && onUpdateCandidateSequence) {
+                    const oldSeq = selectedCandidate.sequence;
+                    const idx = Number(position) - 1;
+                    const prefixIndex = oldSeq.indexOf('-');
+                    let newSeq = "";
+                    if (prefixIndex !== -1) {
+                      const prefix = oldSeq.substring(0, prefixIndex + 1);
+                      const peptidePart = oldSeq.substring(prefixIndex + 1);
+                      if (idx >= 0 && idx < peptidePart.length) {
+                        const newPeptidePart = peptidePart.substring(0, idx) + singleLetter + peptidePart.substring(idx + 1);
+                        newSeq = prefix + newPeptidePart;
+                      }
+                    } else {
+                      if (idx >= 0 && idx < oldSeq.length) {
+                        newSeq = oldSeq.substring(0, idx) + singleLetter + oldSeq.substring(idx + 1);
+                      }
+                    }
+                    if (newSeq) {
+                      onUpdateCandidateSequence(selectedCandidate.id, newSeq);
+                      const actMsg: ChatMessage = {
+                        id: Math.random().toString(),
+                        sender: 'scholar',
+                        text: `🔄 **Comp-Bio Action**: Executed residue mutation command at position **${position}** to **${singleLetter}** (${residue}). Refactoring helical docking coordinate space...`,
+                        timestamp: new Date().toISOString()
+                      };
+                      if (activeProject && onProjectChatUpdate) {
+                        onProjectChatUpdate(actMsg);
+                      } else {
+                        setFallbackChatLog(prev => [...prev, actMsg]);
+                      }
+                    }
+                  }
+                } else if (call.name === "run_batch_screening") {
+                  const { sequences } = call.args;
+                  const testCandidates = (sequences && sequences.length > 0) ? sequences : [
+                    "LDKAVDDFLNH", 
+                    "YSEGKLDKAV", 
+                    "VLASLYSEGKL"
+                  ];
+                  startBatchProcessing(testCandidates);
+                  const actMsg: ChatMessage = {
+                    id: Math.random().toString(),
+                    sender: 'scholar',
+                    text: `🔬 **Comp-Bio Action**: Activating high-throughput Layer 5 microfluidic screening over **${testCandidates.length}** peptide trials...`,
+                    timestamp: new Date().toISOString()
+                  };
+                  if (activeProject && onProjectChatUpdate) {
+                    onProjectChatUpdate(actMsg);
+                  } else {
+                    setFallbackChatLog(prev => [...prev, actMsg]);
+                  }
+                }
+
+                ws.send(JSON.stringify({
+                  toolResponse: {
+                    functionResponses: [
+                      {
+                        response: { output: "Command completed successfully." },
+                        id: call.id
+                      }
+                    ]
+                  }
+                }));
+
+              }
+            }
+          }
+
+        } catch (e) {
+          console.error("[LiveSync] Error processing incoming WebSocket frame:", e);
+        }
+      };
+
+      micNode.onaudioprocess = (e: any) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const floatData = e.inputBuffer.getChannelData(0);
+        const downsampled = downsampleAudio(floatData, audioCtx.sampleRate, 16000);
+        const pcmBuffer = float32ToInt16PCM(downsampled);
+        const base64Data = base64EncodeBuffer(pcmBuffer);
+        ws.send(JSON.stringify({ audio: base64Data }));
+      };
+
+      ws.onerror = (e) => {
+        console.error("[LiveSync] WebSocket connection error:", e);
+        cleanupLiveSync();
+      };
+
+      ws.onclose = () => {
+        console.log("[LiveSync] WebSocket closed.");
+        cleanupLiveSync();
+      };
+
+    } catch (err: any) {
+      console.error("[LiveSync] Error activating live audio:", err);
+      setLiveSyncState('Disconnected');
+    }
+  };
 
   const toggleVoiceListening = () => {
-    if (isListening) {
-      if (recognitionRef.current) recognitionRef.current.stop();
-      setIsListening(false);
-      return;
+    if (liveSyncState !== 'Disconnected') {
+      cleanupLiveSync();
+    } else {
+      startLiveSync();
     }
-
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert("Voice interface is not supported in this browser environment.");
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognitionRef.current = recognition;
-    recognition.lang = 'en-US';
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    recognition.onstart = () => setIsListening(true);
-    
-    recognition.onresult = (event: any) => {
-      const transcript = event.results[0][0].transcript;
-      setChatInput(transcript);
-      setTimeout(() => {
-        const form = document.getElementById('chat-input-form2') as HTMLFormElement;
-        if (form) form.requestSubmit();
-      }, 300);
-    };
-
-    recognition.onerror = (event: any) => {
-      console.error("Speech recognition error", event.error);
-      setIsListening(false);
-    };
-
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
-    recognition.start();
   };
+
+  useEffect(() => {
+    return () => {
+      if (liveWsRef.current) {
+        try { liveWsRef.current.close(); } catch (_) {}
+      }
+      if (micNodeRef.current) {
+        try { micNodeRef.current.disconnect(); } catch (_) {}
+      }
+      if (micStreamRef.current) {
+        try { micStreamRef.current.getTracks().forEach(track => track.stop()); } catch (_) {}
+      }
+      if (audioContextRef.current) {
+        try { audioContextRef.current.close(); } catch (_) {}
+      }
+    };
+  }, []);
 
   // Active candidate object lookup
   const selectedCandidate = candidates.find(c => c.id === selectedId) || null;
+
+  // Evaluate dynamic bioinformatics properties for selected candidate vs its original sequence
+  const currentMassVal = selectedCandidate ? calculateMolecularMass(selectedCandidate.sequence) : 0;
+  const originalMassVal = selectedCandidate ? calculateMolecularMass(selectedCandidate.originalSequence) : 0;
+  const deltaMassVal = selectedCandidate ? (currentMassVal - originalMassVal) : 0;
+
+  const currentChargeVal = selectedCandidate ? calculateNetCharge(selectedCandidate.sequence) : 0;
+  const originalChargeVal = selectedCandidate ? calculateNetCharge(selectedCandidate.originalSequence) : 0;
+  const deltaChargeVal = selectedCandidate ? (currentChargeVal - originalChargeVal) : 0;
+
+  const currentHydrophobicityVal = selectedCandidate ? calculateGravyHydrophobicity(selectedCandidate.sequence) : 0;
+  const originalHydrophobicityVal = selectedCandidate ? calculateGravyHydrophobicity(selectedCandidate.originalSequence) : 0;
+  const deltaHydrophobicityVal = selectedCandidate ? (currentHydrophobicityVal - originalHydrophobicityVal) : 0;
+
+  const selectedCandidateMPO = selectedCandidate ? calculateMPOScores({
+    kd: selectedCandidate.binding_affinity_kd,
+    mass: currentMassVal,
+    charge: currentChargeVal,
+    bbb: selectedCandidate.bbb_permeability_rate
+  }) : null;
 
   // Filter, Search & Sort Candidates
   const processedCandidates = candidates
@@ -368,27 +1040,52 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
       return true;
     })
     .sort((a, b) => {
+      if (sortBy === 'default') return 0;
+      
+      let valA = 0;
+      let valB = 0;
+      
       if (sortBy === 'efficacy') {
-        const aVal = a.in_vivo_efficacy ?? -1;
-        const bVal = b.in_vivo_efficacy ?? -1;
-        return bVal - aVal;
+        valA = a.in_vivo_efficacy ?? -1;
+        valB = b.in_vivo_efficacy ?? -1;
+      } else if (sortBy === 'affinity') {
+        valA = a.binding_affinity_kd ?? 9999;
+        valB = b.binding_affinity_kd ?? 9999;
+      } else if (sortBy === 'bbb') {
+        valA = a.bbb_permeability_rate ?? -1;
+        valB = b.bbb_permeability_rate ?? -1;
+      } else if (sortBy === 'mass') {
+        valA = a.molWeight ?? 0;
+        valB = b.molWeight ?? 0;
+      } else if (sortBy === 'charge') {
+        valA = a.charge ?? 0;
+        valB = b.charge ?? 0;
+      } else if (sortBy === 'hydrophobicity') {
+        valA = a.hydrophobicity ?? 0;
+        valB = b.hydrophobicity ?? 0;
       }
-      if (sortBy === 'affinity') {
-        const aVal = a.binding_affinity_kd ?? 9999;
-        const bVal = b.binding_affinity_kd ?? 9999;
-        return aVal - bVal; // Lower Kd is stronger affinity
+      
+      if (valA === valB) return 0;
+      
+      if (sortOrder === 'asc') {
+        return valA > valB ? 1 : -1;
+      } else {
+        return valA < valB ? 1 : -1;
       }
-      if (sortBy === 'bbb') {
-        const aVal = a.bbb_permeability_rate ?? -1;
-        const bVal = b.bbb_permeability_rate ?? -1;
-        return bVal - aVal;
-      }
-      return 0;
     });
 
   // Pre-calculations for lead comparison & structure-activity heatmap
   const compareCandA = candidates.find(c => c.id === compareIds[0]) || null;
   const compareCandB = candidates.find(c => c.id === compareIds[1]) || null;
+
+  // Calculate dynamic bioinformatics properties for comparison leads
+  const massA = compareCandA ? calculateMolecularMass(compareCandA.sequence) : 0;
+  const chargeA = compareCandA ? calculateNetCharge(compareCandA.sequence) : 0;
+  const gravyA = compareCandA ? calculateGravyHydrophobicity(compareCandA.sequence) : 0;
+
+  const massB = compareCandB ? calculateMolecularMass(compareCandB.sequence) : 0;
+  const chargeB = compareCandB ? calculateNetCharge(compareCandB.sequence) : 0;
+  const gravyB = compareCandB ? calculateGravyHydrophobicity(compareCandB.sequence) : 0;
 
   const mwBins = [
     { label: '< 800', test: (mw: number) => mw < 800 },
@@ -539,13 +1236,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
         setFallbackChatLog(prev => [...prev, aiChat]);
       }
       
-      if (synthRef.current) {
-        synthRef.current.cancel();
-        const utterance = new SpeechSynthesisUtterance(data.output);
-        utterance.rate = 1.05;
-        utterance.pitch = 0.95;
-        synthRef.current.speak(utterance);
-      }
+
     } catch (err: any) {
       console.error(err);
       const errChat: ChatMessage = {
@@ -667,7 +1358,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       
       {/* LEFT: Library List Registry (5 cols) */}
-      <div className="bg-[#0D0F12] rounded-xl border border-white/5 p-5 lg:col-span-5 h-[580px] flex flex-col space-y-4" id="peptide-candidate-registry">
+      <div className="bg-[#0D0F12] rounded-xl border border-white/5 p-5 lg:col-span-5 h-auto min-h-[580px] lg:h-[720px] flex flex-col space-y-3.5" id="peptide-candidate-registry">
         
         <div className="flex items-start justify-between">
           <div className="flex flex-col space-y-1.5 text-left">
@@ -691,6 +1382,17 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
               >
                 <FileText size={11} className="text-emerald-400" />
                 <span className="hidden sm:inline">Export CSV</span>
+              </button>
+
+              <button
+                onClick={handleExportFASTA}
+                disabled={processedCandidates.length === 0}
+                className="flex items-center space-x-1.5 bg-white/5 hover:bg-white/10 text-slate-350 disabled:opacity-40 disabled:cursor-not-allowed font-mono text-[9px] px-2.5 py-1.5 rounded-lg border border-white/10 cursor-pointer transition-colors"
+                title="Export filtered sequences directly to structural biology FASTA format"
+                id="export-fasta-btn"
+              >
+                <Download size={11} className="text-emerald-400" />
+                <span className="hidden sm:inline">Export FASTA</span>
               </button>
 
               <button
@@ -861,11 +1563,87 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
           </div>
         )}
 
+        {/* BATCH FILE INGESTION Drag-and-Drop Zone */}
+        <div 
+          className={`relative border-2 border-dashed rounded-xl p-3 px-4 transition-all flex flex-col items-center justify-center space-y-1 cursor-pointer max-h-[140px] text-center shrink-0 select-none ${
+            isDragging 
+              ? 'border-emerald-500 bg-emerald-500/5 shadow-[0_0_15px_rgba(16,185,129,0.1)]' 
+              : 'border-white/10 bg-[#0A0B0E]/50 hover:border-white/20 hover:bg-[#0A0B0E]/70'
+          }`}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onClick={() => fileInputRef.current?.click()}
+          id="fasta-csv-dropzone"
+          title="Drop molecular design formats (FASTA library or annotated CSV) directly to ingest"
+        >
+          <input 
+            type="file" 
+            ref={fileInputRef}
+            onChange={handleFileChange}
+            accept=".fasta,.fa,.csv,.txt"
+            className="hidden"
+          />
+
+          {!isBatchProcessing ? (
+            <>
+              <div className="flex items-center justify-center p-1.5 rounded-lg bg-white/5 border border-white/5 text-slate-400 group-hover:text-white">
+                <Upload size={14} className="text-emerald-400" />
+              </div>
+              <div className="text-center">
+                <p className="text-[10px] font-sans font-semibold text-slate-200">
+                  Drop FASTA or CSV Library Here
+                </p>
+                <p className="text-[8px] font-mono text-slate-500 mt-0.5 leading-tight">
+                  or click to select local assets (.fasta, .fa, .csv, .txt)
+                </p>
+              </div>
+            </>
+          ) : (
+            <div className="w-full flex flex-col space-y-2 py-0.5 select-text">
+              <div className="flex items-center justify-between text-[9px] font-mono text-slate-400">
+                <span className="flex items-center text-emerald-400 font-bold truncate">
+                  <RefreshCw size={10} className="animate-spin mr-1.5 text-emerald-400" />
+                  Screening {batchProcessed}/{batchTotal} Candidates...
+                </span>
+                <span className="font-bold text-slate-350">{Math.round((batchProcessed / batchTotal) * 100)}%</span>
+              </div>
+              
+              {/* Progress Bar Container */}
+              <div className="w-full h-1.5 bg-[#14171C] rounded-full overflow-hidden border border-white/5">
+                <div 
+                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-150 rounded-full"
+                  style={{ width: `${(batchProcessed / batchTotal) * 100}%` }}
+                />
+              </div>
+
+              <div className="text-[8px] font-mono text-slate-500 text-left truncate leading-tight">
+                Evaluating bio-bypass characteristics, KD docking alignment & mass index modeling.
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Batch Parsing Notification Feedback */}
+        {batchSuccess && (
+          <div className="bg-emerald-950/20 border border-emerald-900/30 rounded-lg p-2 flex items-center space-x-1.5 text-[9px] font-mono text-left text-emerald-400 shrink-0 select-text animate-fade-in">
+            <span className="text-xs">🎉</span>
+            <span className="font-semibold leading-normal">{batchSuccess}</span>
+          </div>
+        )}
+
+        {batchError && (
+          <div className="bg-red-950/20 border border-red-900/30 rounded-lg p-2 flex items-center space-x-1.5 text-[8.5px] font-mono text-left text-red-400 shrink-0 select-text animate-fade-in">
+            <span className="text-xs">⚠️</span>
+            <span className="leading-normal">{batchError}</span>
+          </div>
+        )}
+
         {/* Filter controls & Search */}
         <div className="flex flex-col space-y-2">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
             {/* Search bar */}
-            <div className="relative sm:col-span-5">
+            <div className="relative sm:col-span-4">
               <Search size={14} className="absolute left-2.5 top-2.5 text-slate-500" />
               <input
                 type="text"
@@ -877,24 +1655,40 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
               />
             </div>
 
-            {/* Sort dropdown */}
-            <div className="relative sm:col-span-4">
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
-                className="w-full bg-[#0A0B0E] text-xs text-slate-300 pl-3 pr-8 py-2 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 font-mono cursor-pointer appearance-none animate-none"
-                id="registry-sort-dropdown"
-              >
-                <option value="default" className="font-sans">Default Order</option>
-                <option value="efficacy" className="font-sans">In Vivo Efficacy (High to Low)</option>
-                <option value="affinity" className="font-sans">Affinity (Strong to Weak)</option>
-                <option value="bbb" className="font-sans">Permeability (High to Low)</option>
-              </select>
-              <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate-400">
-                <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-                  <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/>
-                </svg>
+            {/* Sort dropdown & Toggle */}
+            <div className="relative sm:col-span-5 flex items-center space-x-1.5">
+              <div className="relative flex-1">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                  className="w-full bg-[#0A0B0E] text-xs text-slate-300 pl-3 pr-8 py-2 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 font-mono cursor-pointer appearance-none animate-none"
+                  id="registry-sort-dropdown"
+                >
+                  <option value="default" className="font-sans">Default Order</option>
+                  <option value="efficacy" className="font-sans">In Vivo Efficacy</option>
+                  <option value="affinity" className="font-sans">Binding Affinity (Kd)</option>
+                  <option value="bbb" className="font-sans">BBB Permeability</option>
+                  <option value="mass" className="font-sans">Molecular Weight (Mass)</option>
+                  <option value="charge" className="font-sans">Net Charge</option>
+                  <option value="hydrophobicity" className="font-sans">Hydrophobicity (GRAVY)</option>
+                </select>
+                <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate-400">
+                  <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+                    <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/>
+                  </svg>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
+                className="bg-[#0A0B0E] hover:bg-white/[0.04] border border-white/10 text-slate-300 hover:text-white px-2.5 py-2 rounded-lg text-[9.5px] font-mono font-bold flex items-center space-x-1 transition-all cursor-pointer shrink-0 h-[32px] sm:h-auto"
+                title={`Toggle Sort Direction: Currently ${sortOrder === 'asc' ? 'Ascending' : 'Descending'}`}
+                id="registry-sort-order-toggle"
+              >
+                <span className={sortOrder === 'asc' ? 'text-emerald-400' : 'text-blue-400'}>
+                  {sortOrder === 'asc' ? '▲ ASC' : '▼ DESC'}
+                </span>
+              </button>
             </div>
 
             {/* Sync Sort switch */}
@@ -1117,11 +1911,31 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                 <div className="bg-emerald-950/30 p-2 rounded-lg border border-emerald-900/20 text-emerald-400 text-left">
                   <Brain size={16} />
                 </div>
-                <div className="flex flex-col text-left">
-                  <span className="text-[9px] font-mono text-slate-500 tracking-widest uppercase">Lead Sequence Target</span>
-                  <span className="text-xs font-semibold text-white font-mono tracking-wide">
-                    Sequence ID: {selectedCandidate.sequence}
-                  </span>
+                <div className="flex flex-col text-left space-y-1">
+                  <span className="text-[8px] font-mono text-slate-500 tracking-widest uppercase block mb-0.5">Lead Sequence Target</span>
+                  <div className="flex items-center space-x-1.5 flex-wrap">
+                    <span className="text-[10px] text-slate-400 font-mono font-bold shrink-0">Seq ID:</span>
+                    <div className="flex flex-wrap gap-0.5">
+                      {selectedCandidate.sequence.split('').map((char, index) => (
+                        <button
+                          key={index}
+                          onClick={() => {
+                            setActiveResidueIndex(index);
+                            const el = document.getElementById('interactive-mutation-panel');
+                            if (el) el.scrollIntoView({ behavior: 'smooth' });
+                          }}
+                          className={`px-1 py-0.5 rounded text-[9px] font-bold font-mono transition-colors border cursor-pointer hover:bg-emerald-500/10 hover:border-emerald-500/30 ${
+                            activeResidueIndex === index
+                              ? 'bg-emerald-950 border-emerald-500 text-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.35)] font-extrabold'
+                              : 'bg-white/5 border-white/10 text-slate-350'
+                          }`}
+                          title={`Residue ${index + 1}: ${char}. Click to edit.`}
+                        >
+                          {char}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1204,7 +2018,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
               )}
               
               {/* Chemical specs dashboard */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                 <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
                   <span className="text-[8px] font-mono text-slate-500 uppercase block">Affinity Metric</span>
                   <span className="text-xs font-mono font-bold text-slate-200 block mt-1">
@@ -1232,51 +2046,196 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   <span className="text-[8px] font-sans text-slate-500 leading-none block truncate">Brain therapeutic factor</span>
                 </div>
 
-                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
-                  <span className="text-[8px] font-mono text-slate-500 uppercase block">Hydrophobicity</span>
-                  <span className="text-xs font-mono font-bold text-slate-200 block mt-1">
-                    {(selectedCandidate.hydrophobicity * 100).toFixed(0)}%
-                  </span>
-                  <span className="text-[8px] font-sans text-slate-500 leading-none">Residue partition</span>
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left flex flex-col justify-between">
+                  <div>
+                    <span className="text-[8px] font-mono text-slate-500 uppercase block">Hydrophobicity</span>
+                    <div className="flex flex-wrap items-center mt-1 gap-1">
+                      <span className="text-xs font-mono font-bold text-slate-200">
+                        {currentHydrophobicityVal.toFixed(3)}
+                      </span>
+                      {deltaHydrophobicityVal !== 0 && (
+                        <span className={`px-1 py-0.5 rounded text-[7.5px] font-bold font-mono ${
+                          deltaHydrophobicityVal > 0 
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/10' 
+                            : 'bg-red-500/10 text-red-400 border border-red-500/10'
+                        }`}>
+                          {deltaHydrophobicityVal > 0 ? `+${deltaHydrophobicityVal.toFixed(3)}` : deltaHydrophobicityVal.toFixed(3)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none mt-1">GRAVY partition stat</span>
                 </div>
 
-                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left">
-                  <span className="text-[8px] font-mono text-slate-500 uppercase block">Molecular Weight</span>
-                  <span className="text-xs font-mono font-bold text-emerald-450 block mt-1">
-                    {selectedCandidate.molWeight} Da
-                  </span>
-                  <span className="text-[8px] font-sans text-slate-500 leading-none">Amino residue mass</span>
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left flex flex-col justify-between">
+                  <div>
+                    <span className="text-[8px] font-mono text-slate-500 uppercase block">Molecular Weight</span>
+                    <div className="flex flex-wrap items-center mt-1 gap-1">
+                      <span className="text-xs font-mono font-bold text-emerald-450">
+                        {currentMassVal.toFixed(3)} Da
+                      </span>
+                      {deltaMassVal !== 0 && (
+                        <span className={`px-1 py-0.5 rounded text-[7.5px] font-bold font-mono ${
+                          deltaMassVal < 0 
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/10' 
+                            : 'bg-red-500/10 text-red-140/80 border border-red-500/10'
+                        }`}>
+                          {deltaMassVal > 0 ? `+${deltaMassVal.toFixed(3)}` : deltaMassVal.toFixed(3)} Da
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none mt-1">Subtracted bond mass</span>
+                </div>
+
+                <div className="bg-[#0A0B0E] p-2.5 rounded-lg border border-white/5 text-left flex flex-col justify-between">
+                  <div>
+                    <span className="text-[8px] font-mono text-slate-500 uppercase block">Estimated Charge</span>
+                    <div className="flex flex-wrap items-center mt-1 gap-1">
+                      <span className="text-xs font-mono font-bold text-blue-400">
+                        {currentChargeVal > 0 ? `+${currentChargeVal}` : currentChargeVal}
+                      </span>
+                      {deltaChargeVal !== 0 && (
+                        <span className={`px-1 py-0.5 rounded text-[7.5px] font-bold font-mono ${
+                          deltaChargeVal > 0 
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/10' 
+                            : 'bg-red-500/10 text-red-140/80 border border-red-500/10'
+                        }`}>
+                          {deltaChargeVal > 0 ? `+${deltaChargeVal}` : deltaChargeVal}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="text-[8px] font-sans text-slate-500 leading-none mt-1">Net basic/acidic count</span>
                 </div>
               </div>
 
-              {/* Residue Charge Map */}
-              <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3">
-                <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
-                  Residue Charge Map (Isoelectric Profiling)
-                </span>
-                <div className="flex flex-wrap gap-1.5">
+              {/* Multi-Parameter Optimization (MPO) Section */}
+              {selectedCandidate && selectedCandidateMPO && (
+                <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3" id="mpo-dossier-card">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
+                      Multi-Parameter Optimization (MPO) Diagnostic Radar
+                    </span>
+                    <span className="text-[8px] font-mono text-indigo-400 uppercase bg-indigo-500/10 px-1.5 py-0.5 rounded">
+                      Layer 7 Core Footprint
+                    </span>
+                  </div>
+                  <MPORadarChart
+                    leadA={{
+                      name: `Lead: ${selectedCandidate.sequence}`,
+                      metrics: selectedCandidateMPO,
+                      sequence: selectedCandidate.sequence,
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Residue Charge Map & Mutation Engine */}
+              <div id="interactive-mutation-panel" className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3 relative overflow-hidden">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
+                    Interactive Residue Selector & Mutation Engine
+                  </span>
+                  <span className="text-[8px] font-mono text-emerald-400 uppercase bg-emerald-500/10 px-1.5 py-0.5 rounded animate-pulse">
+                    Layer 3 Mutation Workbench Active
+                  </span>
+                </div>
+                
+                <p className="text-[9.5px] text-slate-400 font-sans leading-relaxed">
+                  Click any peptide residue chip below to initiate site-directed substitution. Biophysical properties, structural folds, and receptor coordinates re-calculate instantly on mutation.
+                </p>
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
                   {selectedCandidate.sequence.split('').map((char, index) => {
                     const isPositive = ['R', 'H', 'K'].includes(char.toUpperCase());
                     const isNegative = ['D', 'E'].includes(char.toUpperCase());
+                    const isSelected = activeResidueIndex === index;
                     
                     return (
-                      <div 
+                      <button 
                         key={index}
-                        className={`flex flex-col items-center justify-center w-8 h-10 rounded border ${
-                          isPositive ? 'bg-blue-950/40 border-blue-500/30 text-blue-400' :
-                          isNegative ? 'bg-red-950/40 border-red-500/30 text-red-500' :
-                          'bg-white/5 border-white/10 text-slate-400'
+                        onClick={() => setActiveResidueIndex(isSelected ? null : index)}
+                        className={`flex flex-col items-center justify-center w-9 h-12 rounded border transition-all cursor-pointer relative hover:scale-105 active:scale-95 ${
+                          isSelected ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[#0A0B0E] bg-emerald-950/45 border-emerald-500 text-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.3)]' :
+                          isPositive ? 'bg-blue-950/40 border-blue-500/30 text-blue-400 hover:bg-blue-900/20' :
+                          isNegative ? 'bg-red-950/40 border-red-500/30 text-red-500 hover:bg-red-900/20' :
+                          'bg-white/5 border-white/10 text-slate-350 hover:bg-white/10'
                         }`}
-                        title={isPositive ? 'Basic (+)' : isNegative ? 'Acidic (-)' : 'Neutral'}
+                        title={`Pos: ${index + 1} | ${char.toUpperCase()} - ${isPositive ? 'Basic (+)' : isNegative ? 'Acidic (-)' : 'Neutral'}. Click to mutate.`}
                       >
-                        <span className="text-[10px] font-mono font-bold">{char.toUpperCase()}</span>
-                        <span className="text-[7.5px] font-mono font-bold mt-0.5">
+                        <span className="text-[11px] font-mono font-bold leading-none">{char.toUpperCase()}</span>
+                        <span className="text-[8px] font-mono font-bold mt-0.5 leading-none">
                           {isPositive ? '+' : isNegative ? '-' : '0'}
                         </span>
-                      </div>
+                        <span className="text-[6.5px] text-slate-500 font-mono absolute bottom-0.5 leading-none">{index + 1}</span>
+                      </button>
                     );
                   })}
                 </div>
+
+                {/* Substitution dropdown/overlay catalog */}
+                {activeResidueIndex !== null && (
+                  <div className="mt-3 p-3 bg-[#111318]/90 rounded-lg border border-slate-700/60 animate-fade-in text-left">
+                    <div className="flex justify-between items-center pb-2 border-b border-white/5 mb-3">
+                      <div className="flex flex-col">
+                        <span className="text-[9px] font-mono text-emerald-450 font-bold uppercase tracking-wider">
+                          MUTATION OVERLAY WORKSPACE
+                        </span>
+                        <span className="text-[8px] text-slate-400 font-sans">
+                          Sustituting Residue {activeResidueIndex + 1} (currently: <strong className="text-white bg-slate-800 px-1 rounded-sm">{selectedCandidate.sequence[activeResidueIndex]}</strong>)
+                        </span>
+                      </div>
+                      <button 
+                        onClick={() => setActiveResidueIndex(null)}
+                        className="text-[8px] font-mono text-slate-350 hover:text-white px-2 py-1 rounded bg-white/5 hover:bg-white/10 cursor-pointer"
+                      >
+                        CANCEL
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                      {(['Hydrophobic', 'Polar', 'Basic', 'Acidic'] as const).map(group => {
+                        const aminos = AMINO_ACID_CLASSES.filter(aa => aa.group === group);
+                        const groupColors = {
+                          'Hydrophobic': { text: 'text-amber-400' },
+                          'Polar': { text: 'text-emerald-450' },
+                          'Basic': { text: 'text-blue-450' },
+                          'Acidic': { text: 'text-red-405' }
+                        };
+                        const gc = groupColors[group];
+                        
+                        return (
+                          <div key={group} className="flex flex-col space-y-1.5 p-2 bg-white/[0.01] rounded border border-white/5">
+                            <span className={`text-[7.5px] font-mono font-bold uppercase tracking-wider ${gc.text}`}>
+                              {group} Group
+                            </span>
+                            <div className="grid grid-cols-2 gap-1">
+                              {aminos.map(aa => (
+                                <button
+                                  key={aa.code}
+                                  onClick={() => {
+                                    if (onUpdateCandidateSequence) {
+                                      const oldSeq = selectedCandidate.sequence;
+                                      const newSeq = oldSeq.substring(0, activeResidueIndex) + aa.code + oldSeq.substring(activeResidueIndex + 1);
+                                      onUpdateCandidateSequence(selectedCandidate.id, newSeq);
+                                    }
+                                    setActiveResidueIndex(null);
+                                  }}
+                                  className={`flex items-center space-x-1 p-1 rounded border text-left hover:scale-105 transition-all text-[8px] font-mono cursor-pointer ${aa.color} hover:brightness-125`}
+                                  title={`${aa.fullName} (${aa.name}) - Click to substitute`}
+                                >
+                                  <span className="font-extrabold text-[9px] w-3 text-center">{aa.code}</span>
+                                  <span className="opacity-60 text-[7px]">{aa.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Research Agent Body */}
@@ -1375,18 +2334,37 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
 
                   {/* Input form */}
                   <form onSubmit={handleSendChat} className="border-t border-slate-200 p-2 flex bg-slate-50 items-center" id="chat-input-form2">
-                    <button
-                      type="button"
-                      onClick={toggleVoiceListening}
-                      className={`mr-2 p-2 rounded-xl flex items-center justify-center transition-all shadow-sm ${
-                        isListening 
-                          ? 'bg-rose-50 border border-rose-200 text-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.1)] animate-pulse' 
-                          : 'bg-white border border-slate-200 text-slate-500 hover:text-sky-600 hover:border-sky-200'
-                      }`}
-                      title="Voice Interface"
-                    >
-                      {isListening ? <Mic size={14} /> : <Volume2 size={14} />}
-                    </button>
+                    <div className="relative mr-2 flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={toggleVoiceListening}
+                        className={`p-2 rounded-xl flex items-center justify-center transition-all shadow-sm cursor-pointer z-10 relative ${
+                          liveSyncState === 'Live Sync Active'
+                            ? 'bg-indigo-600 border border-indigo-500 text-white shadow-[0_0_15px_rgba(79,70,229,0.3)]'
+                            : liveSyncState === 'Connecting'
+                            ? 'bg-amber-500 border border-amber-400 text-white animate-pulse'
+                            : 'bg-white border border-slate-200 text-slate-550 hover:text-indigo-600 hover:border-indigo-200'
+                        }`}
+                        title={`Voice Interface | Status: ${liveSyncState}`}
+                      >
+                        {liveSyncState === 'Live Sync Active' ? (
+                          <Mic size={14} />
+                        ) : liveSyncState === 'Connecting' ? (
+                          <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                        ) : (
+                          <MicOff size={14} />
+                        )}
+                      </button>
+                      
+                      {liveSyncState === 'Live Sync Active' && (
+                        <div className="absolute inset-x-0 pointer-events-none z-0 flex items-center justify-center" style={{ width: '28px', height: '28px' }}>
+                          <svg className="absolute w-12 h-12 text-indigo-400 opacity-60 pointer-events-none scale-150 animate-pulse" viewBox="0 0 100 100" fill="none" stroke="currentColor">
+                            <circle cx="50" cy="50" r="42" strokeWidth="1" strokeDasharray="4 8" className="animate-spin" style={{ animationDuration: '8s' }} />
+                            <circle cx="50" cy="50" r="35" strokeWidth="0.75" className="animate-ping" style={{ animationDuration: '3s' }} />
+                          </svg>
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={chatInput}
@@ -1469,8 +2447,45 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                 </button>
               </div>
             ) : (
-              /* Comparisons Table */
-              <div className="flex-1 bg-[#0A0B0E] border border-white/5 rounded-xl overflow-hidden flex flex-col min-h-0 font-mono">
+              <>
+                {/* Layer 7 Multi-Parameter Optimization Comparative Radar Chart Overlay */}
+                {compareCandA && compareCandB && (
+                  <div className="bg-[#0A0B0E] p-4 rounded-xl border border-white/5 text-left flex flex-col space-y-3 shrink-0" id="mpo-comparison-radar">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-widest flex items-center space-x-1.5">
+                        CNS Multi-Parameter Optimization (MPO) Footprint Comparison
+                      </span>
+                      <span className="text-[8px] font-mono text-emerald-400 uppercase bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                        Layer 7 Multi-Lead Contrast Overlay
+                      </span>
+                    </div>
+                    <MPORadarChart
+                      leadA={{
+                        name: `Lead Alpha: ${compareCandA.sequence.substring(0, 10)}${compareCandA.sequence.length > 10 ? '...' : ''}`,
+                        metrics: calculateMPOScores({
+                          kd: compareCandA.binding_affinity_kd,
+                          mass: calculateMolecularMass(compareCandA.sequence),
+                          charge: calculateNetCharge(compareCandA.sequence),
+                          bbb: compareCandA.bbb_permeability_rate,
+                        }),
+                        sequence: compareCandA.sequence,
+                      }}
+                      leadB={{
+                        name: `Lead Beta: ${compareCandB.sequence.substring(0, 10)}${compareCandB.sequence.length > 10 ? '...' : ''}`,
+                        metrics: calculateMPOScores({
+                          kd: compareCandB.binding_affinity_kd,
+                          mass: calculateMolecularMass(compareCandB.sequence),
+                          charge: calculateNetCharge(compareCandB.sequence),
+                          bbb: compareCandB.bbb_permeability_rate,
+                        }),
+                        sequence: compareCandB.sequence,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* Comparisons Table */}
+                <div className="flex-1 bg-[#0A0B0E] border border-white/5 rounded-xl overflow-hidden flex flex-col min-h-0 font-mono">
                 <div className="bg-[#121419] px-4 py-3 border-b border-white/5 flex items-center justify-between text-left shrink-0">
                   <span className="text-[9px] font-mono font-bold text-slate-350 tracking-wider uppercase">Lead Parameter Contrast Matrix</span>
                   <span className="text-[8px] text-emerald-400 font-semibold flex items-center space-x-1">
@@ -1556,13 +2571,23 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
                     <div className="col-span-4 flex flex-col pr-1">
                       <span className="font-bold text-slate-300 text-[10px]">Estimated Net Charge</span>
-                      <span className="text-[8px] text-slate-500 font-sans leading-none">Electrostatic cellular property</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Electrostatic cellular property (pH 7.4)</span>
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {compareCandA.charge > 0 ? `+${compareCandA.charge}` : compareCandA.charge}
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={chargeA > chargeB ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {chargeA > 0 ? `+${chargeA}` : chargeA}
+                      </span>
+                      {chargeA > chargeB && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {compareCandB.charge > 0 ? `+${compareCandB.charge}` : compareCandB.charge}
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={chargeB > chargeA ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {chargeB > 0 ? `+${chargeB}` : chargeB}
+                      </span>
+                      {chargeB > chargeA && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
                   </div>
 
@@ -1570,13 +2595,23 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
                     <div className="col-span-4 flex flex-col pr-1">
                       <span className="font-bold text-slate-300 text-[10px]">Molecular Mass</span>
-                      <span className="text-[8px] text-slate-500 font-sans leading-none">Mass in Daltons</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Sum of monoisotopic weights (Da)</span>
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {compareCandA.molWeight} Da
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={massA < massB ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {massA.toFixed(3)} Da
+                      </span>
+                      {massA < massB && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {compareCandB.molWeight} Da
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={massB < massA ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {massB.toFixed(3)} Da
+                      </span>
+                      {massB < massA && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
                   </div>
 
@@ -1584,13 +2619,23 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   <div className="p-3 grid grid-cols-12 gap-2 items-center hover:bg-white/[0.01] transition-colors">
                     <div className="col-span-4 flex flex-col pr-1">
                       <span className="font-bold text-slate-300 text-[10px]">Hydrophobicity</span>
-                      <span className="text-[8px] text-slate-500 font-sans leading-none">Residue partition value</span>
+                      <span className="text-[8px] text-slate-500 font-sans leading-none">Grand Average of Hydropathy (GRAVY)</span>
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {(compareCandA.hydrophobicity * 100).toFixed(0)}%
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={gravyA > gravyB ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {gravyA.toFixed(3)} (GRAVY)
+                      </span>
+                      {gravyA > gravyB && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
-                    <div className="col-span-4 font-semibold text-slate-300">
-                      {(compareCandB.hydrophobicity * 100).toFixed(0)}%
+                    <div className="col-span-4 flex items-center space-x-1.5 font-bold">
+                      <span className={gravyB > gravyA ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                        {gravyB.toFixed(3)} (GRAVY)
+                      </span>
+                      {gravyB > gravyA && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      )}
                     </div>
                   </div>
 
@@ -1617,7 +2662,8 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                   </span>
                 </div>
               </div>
-            )}
+            </>
+          )}
           </div>
         ) : activeRightTab === 'alphafold' ? (
           /* ALPHAFOLD PREDICTION VIEW */
@@ -1682,7 +2728,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
                     <span className="text-[8px] font-mono text-green-400">pLDDT &gt; 90 (High Confidence)</span>
                   </div>
                 </div>
-                <ThreeDModel sequence={selectedCandidate.sequence} isFolded={true} />
+                <ThreeDModel sequence={selectedCandidate.sequence} isFolded={true} targetReceptor={params?.targetReceptor} />
               </div>
             )}
           </div>

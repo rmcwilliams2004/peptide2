@@ -129,7 +129,7 @@ export async function exportPipelineReport(
   const activeLeads = candidates.filter(c => c.status === 'passed_bbb');
   const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
 
-  let markdown = `# AURA BIO-COMPUTER SIMULATION REPORT\n`;
+  let markdown = `# BIOTECH CO-PILOT SIMULATION REPORT\n`;
   markdown += `*Generated: ${timestamp}*\n\n`;
   markdown += `## 🔬 Target Receptor: ${targetReceptor}\n\n`;
   markdown += `### 📊 Statistical Summary\n`;
@@ -149,9 +149,9 @@ export async function exportPipelineReport(
     });
   }
 
-  markdown += `\n\n---\n*AURA Bioinformatics Terminal - Pre-clinical Computational Biology Pipeline*`;
+  markdown += `\n\n---\n*Biotech Co-Pilot Terminal - Pre-clinical Computational Biology Pipeline*`;
 
-  const filename = `AURA_Simulation_Report_${Date.now()}.md`;
+  const filename = `Biotech_Simulation_Report_${Date.now()}.md`;
   return createDriveFile(accessToken, filename, 'text/markdown', markdown);
 }
 
@@ -181,10 +181,10 @@ export async function exportSinglePeptideDossier(
   markdown += `- **On-Chip Blood-Brain Barrier Permeability:** ${candidate.bbb_permeability_rate || 'N/A'}%\n`;
   markdown += `- **Predicted Preclinical In-Vivo Efficacy:** ${candidate.in_vivo_efficacy || 'N/A'}%\n\n`;
 
-  markdown += `## 🧠 AI Scholar Synthesis & Pharmacology Summary\n`;
+  markdown += `## 🧠 Biotech Co-Pilot Synthesis & Pharmacology Summary\n`;
   markdown += `${briefText || '*AI Synthesis data pending simulation execution.*'}\n\n`;
 
-  markdown += `\n\n---\n*AURA Bioinformatics Terminal - Pre-clinical Computational Biology Pipeline*`;
+  markdown += `\n\n---\n*Biotech Co-Pilot Terminal - Pre-clinical Computational Biology Pipeline*`;
 
   const filename = `Dossier_${candidate.id}_${Date.now()}.md`;
   return createDriveFile(accessToken, filename, 'text/markdown', markdown);
@@ -210,7 +210,7 @@ export async function exportAllLeadsZip(
   for (const candidate of activeLeads) {
     const chargeStr = candidate.charge > 0 ? `+${candidate.charge}` : `${candidate.charge}`;
     
-    let markdown = `# AURA SCHOLARLY DOSSIER: ${candidate.id}\n`;
+    let markdown = `# BIOTECH CO-PILOT DOSSIER: ${candidate.id}\n`;
     markdown += `*Generated: ${timestamp}*\n\n`;
     markdown += `### 🔍 Target Interaction: ${targetReceptor}\n`;
     markdown += `### 🧪 Candidate Primary Sequence: \`${candidate.sequence}\`\n\n`;
@@ -225,15 +225,15 @@ export async function exportAllLeadsZip(
     markdown += `- **Predicted Preclinical In-Vivo Efficacy:** ${candidate.in_vivo_efficacy || 'N/A'}%\n\n`;
 
     markdown += `## 🧠 Pharmacology Status\n`;
-    markdown += `*Batch export mode: AI Scholar Synthesis summary not included.*\n\n`;
+    markdown += `*Batch export mode: Biotech Co-Pilot Synthesis summary not included.*\n\n`;
 
-    markdown += `\n\n---\n*AURA Bioinformatics Terminal - Pre-clinical Computational Biology Pipeline*`;
+    markdown += `\n\n---\n*Biotech Co-Pilot Terminal - Pre-clinical Computational Biology Pipeline*`;
 
     zip.file(`Dossier_${candidate.id}.md`, markdown);
   }
 
   const base64Data = await zip.generateAsync({ type: 'base64' });
-  const filename = `AURA_All_Leads_Export_${Date.now()}.zip`;
+  const filename = `Biotech_All_Leads_Export_${Date.now()}.zip`;
   
   return createDriveFile(accessToken, filename, 'application/zip', base64Data, true);
 }
