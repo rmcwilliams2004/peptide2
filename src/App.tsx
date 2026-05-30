@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { PeptideCandidate, PipelineStage, PipelineParams, SimulationLog, AuraProject, ChatMessage } from './types';
 import { ThreeDModel } from './components/ThreeDModel';
 import { BBBSimulation } from './components/BBBSimulation';
@@ -149,6 +149,50 @@ function App() {
   const [recentProjects, setRecentProjects] = useState<AuraProject[]>([]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
+  // Auto-save control flag to prevent triggering auto-saves when a project is opened
+  const isOpeningProjectRef = useRef(false);
+
+  // Auto-save project Effect
+  useEffect(() => {
+    if (!activeProject) return;
+    if (isOpeningProjectRef.current) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const updatedProject: AuraProject = {
+          ...activeProject,
+          candidates,
+          params,
+          date_modified: new Date().toISOString()
+        };
+
+        const res = await fetch('/api/projects/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updatedProject)
+        });
+
+        if (res.ok) {
+          // Quietly update activeProject state to keep date_modified synchronized
+          setActiveProject(updatedProject);
+          fetchRecentProjects();
+        }
+      } catch (err: any) {
+        console.error("[AutoSave] Failed to save project metadata to workspace database:", err);
+      }
+    }, 1000);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeProject?.project_id,
+    JSON.stringify({ 
+      candidates, 
+      params, 
+      transcript_history: activeProject?.transcript_history, 
+      peptide_notes: activeProject?.peptide_notes 
+    })
+  ]);
+
   const fetchRecentProjects = async () => {
     try {
       const res = await fetch('/api/projects/recent');
@@ -209,11 +253,20 @@ function App() {
   const handleSaveProject = async () => {
     if (!activeProject) return;
     try {
+      const updatedProject = {
+        ...activeProject,
+        candidates,
+        params,
+        date_modified: new Date().toISOString()
+      };
       const res = await fetch('/api/projects/save', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(activeProject)
+        body: JSON.stringify(updatedProject)
       });
-      if (res.ok) fetchRecentProjects();
+      if (res.ok) {
+        setActiveProject(updatedProject);
+        fetchRecentProjects();
+      }
     } catch (e: any) {
       console.error("Error saving project:", e.message);
     }
@@ -224,9 +277,15 @@ function App() {
     const name = await askPrompt("Enter new project name:", activeProject.project_name + " (Copy)");
     if (!name) return;
     try {
+      const projectWithState = {
+        ...activeProject,
+        candidates,
+        params,
+        date_modified: new Date().toISOString()
+      };
       const res = await fetch('/api/projects/save_as', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: activeProject, new_name: name })
+        body: JSON.stringify({ project: projectWithState, new_name: name })
       });
       if (res.ok) {
         const prod = await res.json();
@@ -257,12 +316,37 @@ function App() {
 
   const handleOpenProject = async (id: string) => {
     try {
+      isOpeningProjectRef.current = true;
       const res = await fetch(`/api/projects/open/${id}`);
       if (res.ok) {
-        setActiveProject(await res.json());
+        const prod = await res.json();
+        setActiveProject(prod);
+        if (prod.candidates) {
+          setCandidates(prod.candidates);
+        } else {
+          setCandidates([]);
+        }
+        if (prod.params) {
+          setParams(prod.params);
+        } else {
+          // Reset to default system params if project has none saved
+          setParams({
+            targetReceptor: 'TrkB Receptor (BDNF Pathway)',
+            initialCount: 100,
+            kdThreshold: 50,
+            vehicleType: 'TAT',
+            bbbThreshold: 70,
+          });
+        }
+        
+        // Small delay to allow react states to flush and avoid auto-save trigger on opening
+        setTimeout(() => {
+          isOpeningProjectRef.current = false;
+        }, 300);
       }
     } catch (e: any) {
       console.error("Error opening project:", e.message);
+      isOpeningProjectRef.current = false;
     }
   };
 
@@ -303,6 +387,31 @@ function App() {
       }
     );
     return () => unsubscribe();
+  }, []);
+
+  // Early-stage wallet session restoration logic with explicit try-catch error suppression
+  useEffect(() => {
+    const restoreWalletSession = async () => {
+      try {
+        if (localStorage.getItem("walletconnect") === "connected") {
+          if (typeof (window as any).ethereum !== 'undefined') {
+            const provider = new BrowserProvider((window as any).ethereum);
+            const accounts = await provider.send("eth_accounts", []);
+            if (accounts && accounts.length > 0) {
+              const signer = await provider.getSigner();
+              const address = await signer.getAddress();
+              setWalletAddress(address);
+              addLog(`[Web3] Session restored for wallet: ${address.substring(0, 6)}...${address.substring(address.length - 4)}`, 'system', 'success');
+            }
+          }
+        }
+      } catch (error: any) {
+        // Silently absorb the 'Failed to connect to MetaMask' rejection or other wallet failures
+        console.warn("Silent recovery: MetaMask session restoration bypassed or rejected:", error.message || error);
+        // Bypassing directly to allow the pipeline dashboard to load uninterrupted
+      }
+    };
+    restoreWalletSession();
   }, []);
 
   const handleGoogleLogin = async () => {
@@ -352,6 +461,7 @@ function App() {
       const signer = await provider.getSigner();
       const address = await signer.getAddress();
       setWalletAddress(address);
+      localStorage.setItem("walletconnect", "connected");
       addLog(`[Web3] Wallet connected successfully: ${address.substring(0, 6)}...${address.substring(address.length - 4)}`, 'system', 'success');
     } catch (error: any) {
       console.warn("MetaMask connection failed or was rejected. Falling back to mock developer workspace:", error);

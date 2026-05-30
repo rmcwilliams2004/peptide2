@@ -21,6 +21,8 @@ export interface AuraProject {
   saved_pdb_structures: Record<string, string>;
   peptide_notes?: Record<string, string>;
   timeline_events?: TimelineEvent[];
+  candidates?: PeptideCandidate[];
+  params?: PipelineParams;
 }
 
 export interface PeptideCandidate {
