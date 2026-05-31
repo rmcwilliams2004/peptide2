@@ -13,7 +13,9 @@ import {
   Activity,
   Award,
   Lock,
-  Filter
+  Filter,
+  X,
+  UserPlus
 } from 'lucide-react';
 
 export interface AdminUserRecord {
@@ -32,15 +34,24 @@ interface AdminMembershipLedgerProps {
   usersList: AdminUserRecord[];
   onUpdateUserTier: (id: string, newTier: 'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab') => void;
   onUpdateUserLimit: (id: string, newLimit: number) => void;
+  onRemoveUser: (id: string) => void;
+  onAddUser: (user: AdminUserRecord) => void;
 }
 
 export const AdminMembershipLedger: React.FC<AdminMembershipLedgerProps> = ({
   usersList,
   onUpdateUserTier,
   onUpdateUserLimit,
+  onRemoveUser,
+  onAddUser,
 }) => {
   const [searchTerm, setSearchTerm] = React.useState('');
   const [tierFilter, setTierFilter] = React.useState<string>('all');
+  const [isAddUserModalOpen, setIsAddUserModalOpen] = React.useState(false);
+  const [newUserParams, setNewUserParams] = React.useState<Partial<AdminUserRecord>>({
+    membershipTier: 'Academic (Free)',
+    computationalCreditsLimit: 100,
+  });
 
   const filteredUsers = usersList.filter(u => {
     const matchesSearch = u.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -83,6 +94,12 @@ export const AdminMembershipLedger: React.FC<AdminMembershipLedgerProps> = ({
         </div>
         
         <div className="flex flex-wrap items-center gap-2.5">
+          <button 
+            onClick={() => setIsAddUserModalOpen(true)}
+            className="text-[10px] font-mono font-bold uppercase py-1 px-3 rounded bg-sky-600 text-white hover:bg-sky-700 transition-colors flex items-center gap-1.5 shadow-sm"
+          >
+            + Add User
+          </button>
           <span className="text-[10px] font-mono font-bold uppercase py-1 px-2.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1.5 shadow-sm">
             <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
             Super Admin Access: Active
@@ -189,10 +206,19 @@ export const AdminMembershipLedger: React.FC<AdminMembershipLedgerProps> = ({
                       </div>
                       <div className="w-full h-1.5 bg-slate-100 rounded-full border border-slate-200/40 overflow-hidden">
                         <div 
-                          className="h-full bg-gradient-to-r from-sky-500 to-indigo-500 rounded-full"
+                          className={`h-full rounded-full ${
+                             (user.computationalCreditsUsed / user.computationalCreditsLimit) > 0.8 
+                               ? 'bg-gradient-to-r from-amber-500 to-orange-500' 
+                               : 'bg-gradient-to-r from-sky-500 to-indigo-500'
+                          }`}
                           style={{ width: getPercentageString(user.computationalCreditsUsed, user.computationalCreditsLimit) }}
                         />
                       </div>
+                      {(user.computationalCreditsUsed / user.computationalCreditsLimit) > 0.8 && (
+                        <div className="flex items-center gap-1 text-[9px] text-amber-600 font-bold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 mt-1">
+                          <ShieldAlert size={10} /> Approaching Limit
+                        </div>
+                      )}
                     </td>
 
                     {/* Last active status */}
@@ -202,23 +228,36 @@ export const AdminMembershipLedger: React.FC<AdminMembershipLedgerProps> = ({
 
                     {/* Ledger Action Dropdown */}
                     <td className="p-4 text-right">
-                      <select
-                        value={user.membershipTier}
-                        onChange={(e) => {
-                          const val = e.target.value as 'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab';
-                          onUpdateUserTier(user.id, val);
-                          // Automatic limit adjustment
-                          let limit = 100;
-                          if (val === 'Biotech Pro') limit = 1000;
-                          else if (val === 'Enterprise Lab') limit = 10000;
-                          onUpdateUserLimit(user.id, limit);
-                        }}
-                        className="text-[10px] font-sans border border-slate-205 focus:border-sky-500 font-bold text-slate-705 p-1 rounded-md bg-white hover:bg-slate-50 cursor-pointer shadow-sm outline-none w-36"
-                      >
-                        <option value="Academic (Free)">Academic (Free)</option>
-                        <option value="Biotech Pro">Biotech Pro 💎</option>
-                        <option value="Enterprise Lab">Enterprise Lab 🚀</option>
-                      </select>
+                      <div className="flex justify-end items-center gap-2">
+                        <select
+                          value={user.membershipTier}
+                          onChange={(e) => {
+                            const val = e.target.value as 'Academic (Free)' | 'Biotech Pro' | 'Enterprise Lab';
+                            onUpdateUserTier(user.id, val);
+                            // Automatic limit adjustment
+                            let limit = 100;
+                            if (val === 'Biotech Pro') limit = 1000;
+                            else if (val === 'Enterprise Lab') limit = 10000;
+                            onUpdateUserLimit(user.id, limit);
+                          }}
+                          className="text-[10px] font-sans border border-slate-205 focus:border-sky-500 font-bold text-slate-705 p-1 rounded-md bg-white hover:bg-slate-50 cursor-pointer shadow-sm outline-none w-36"
+                        >
+                          <option value="Academic (Free)">Academic (Free)</option>
+                          <option value="Biotech Pro">Biotech Pro 💎</option>
+                          <option value="Enterprise Lab">Enterprise Lab 🚀</option>
+                        </select>
+                        <button
+                          onClick={() => {
+                            if(window.confirm('Are you sure you want to remove this user?')) {
+                              onRemoveUser(user.id);
+                            }
+                          }}
+                          className="p-1 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                          title="Remove user"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </td>
 
                   </tr>
@@ -236,6 +275,78 @@ export const AdminMembershipLedger: React.FC<AdminMembershipLedgerProps> = ({
           <span className="font-bold text-slate-700">Audit Protocol Warning:</span> Membership downgrades take effect instantly. Active research pipelines drawing folding threads will dynamically lock layers if academic batch sizes are breached. All actions on this ledger are cryptographically logged on the Synapse database.
         </div>
       </div>
+
+      {/* Add User Modal */}
+      {isAddUserModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center p-4 z-[100] backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <h2 className="text-sm font-bold font-sans text-slate-800 flex items-center gap-2">
+                <UserPlus size={16} className="text-sky-600" />
+                Provision Researcher Access
+              </h2>
+              <button onClick={() => setIsAddUserModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded-md transition-colors">
+                <X size={16} />
+              </button>
+            </div>
+            
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              onAddUser({
+                id: 'usr-' + Math.random().toString(36).substring(2, 9),
+                name: newUserParams.name || 'New User',
+                email: newUserParams.email || 'user@example.com',
+                institution: newUserParams.institution || 'Unknown Lab',
+                role: newUserParams.role || 'Researcher',
+                membershipTier: newUserParams.membershipTier as any || 'Academic (Free)',
+                computationalCreditsUsed: 0,
+                computationalCreditsLimit: newUserParams.membershipTier === 'Enterprise Lab' ? 10000 : newUserParams.membershipTier === 'Biotech Pro' ? 1000 : 100,
+                lastActive: 'Never',
+              });
+              setIsAddUserModalOpen(false);
+              setNewUserParams({ membershipTier: 'Academic (Free)', computationalCreditsLimit: 100 });
+            }} className="p-5 flex flex-col space-y-4">
+              <div className="space-y-3">
+                
+                <div>
+                  <label className="text-[10px] font-sans font-bold text-slate-500 uppercase tracking-widest block mb-1">Full Name</label>
+                  <input type="text" required value={newUserParams.name || ''} onChange={e => setNewUserParams({...newUserParams, name: e.target.value})} className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-sky-500 text-sm font-sans" placeholder="e.g. Dr. Jane Doe" />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-sans font-bold text-slate-500 uppercase tracking-widest block mb-1">Email Address</label>
+                  <input type="email" required value={newUserParams.email || ''} onChange={e => setNewUserParams({...newUserParams, email: e.target.value})} className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-sky-500 text-sm font-sans" placeholder="e.g. jane.doe@lab.org" />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-sans font-bold text-slate-500 uppercase tracking-widest block mb-1">Institution</label>
+                  <input type="text" required value={newUserParams.institution || ''} onChange={e => setNewUserParams({...newUserParams, institution: e.target.value})} className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-sky-500 text-sm font-sans" placeholder="e.g. Synapse Research" />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-sans font-bold text-slate-500 uppercase tracking-widest block mb-1">Role</label>
+                  <input type="text" required value={newUserParams.role || ''} onChange={e => setNewUserParams({...newUserParams, role: e.target.value})} className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-sky-500 text-sm font-sans" placeholder="e.g. Lead Scientist" />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-sans font-bold text-slate-500 uppercase tracking-widest block mb-1">Initial Tier</label>
+                  <select value={newUserParams.membershipTier || 'Academic (Free)'} onChange={e => setNewUserParams({...newUserParams, membershipTier: e.target.value as any})} className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-sky-500 text-sm font-sans bg-white">
+                    <option value="Academic (Free)">Academic (Free)</option>
+                    <option value="Biotech Pro">Biotech Pro</option>
+                    <option value="Enterprise Lab">Enterprise Lab</option>
+                  </select>
+                </div>
+
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 mt-2">
+                <button type="button" onClick={() => setIsAddUserModalOpen(false)} className="px-4 py-2 rounded-lg text-xs font-bold font-sans text-slate-600 hover:bg-slate-100 transition-colors">Cancel</button>
+                <button type="submit" className="px-4 py-2 rounded-lg text-xs font-bold font-sans text-white bg-sky-600 hover:bg-sky-700 transition-colors">Provision User</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -31,7 +31,8 @@ import {
   Upload,
   Activity,
   MessageSquare,
-  Bookmark
+  Bookmark,
+  AlertTriangle
 } from 'lucide-react';
 import { 
   BarChart as RechartsBarChart, 
@@ -47,6 +48,10 @@ import { motion } from 'motion/react';
 import { ThreeDModel } from './ThreeDModel';
 import { calculateMolecularMass, calculateNetCharge, calculateGravyHydrophobicity, calculateMPOScores } from '../lib/bioinformatics';
 import { MPORadarChart } from './MPORadarChart';
+import { GenomicValidation } from './GenomicValidation';
+import { PatientSimulation } from './PatientSimulation';
+import { SynthesisEstimator } from './SynthesisEstimator';
+import { ToxicityProfile } from './ToxicityProfile';
 
 const COLORS = [
   '#ef4444', // 0-20
@@ -257,7 +262,7 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const [researchBrief, setResearchBrief] = useState<string | null>(null);
   const [isLoadingBrief, setIsLoadingBrief] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
-  const [activeRightTab, setActiveRightTab] = useState<'dossier' | 'analytics' | 'comparison' | 'alphafold'>('analytics');
+  const [activeRightTab, setActiveRightTab] = useState<'dossier' | 'analytics' | 'comparison' | 'alphafold' | 'toxicity' | 'crispr' | 'simulation' | 'synthesis'>('analytics');
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [hoveredCell, setHoveredCell] = useState<{ mw: string, eff: string, candidates: PeptideCandidate[] } | null>(null);
   const [heatmapFilter, setHeatmapFilter] = useState<'all' | 'lead'>('all');
@@ -300,6 +305,12 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
   const [batchProcessed, setBatchProcessed] = useState(0);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchSuccess, setBatchSuccess] = useState<string | null>(null);
+  
+  // Batch AlphaFold States
+  const [isBatchAf3Running, setIsBatchAf3Running] = useState(false);
+  const [batchAf3Progress, setBatchAf3Progress] = useState({ total: 0, completed: 0 });
+  const [batchAf3Message, setBatchAf3Message] = useState<string | null>(null);
+
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -415,14 +426,8 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
       let next;
       if (prev.includes(id)) {
         next = prev.filter(x => x !== id);
-      } else if (prev.length >= 2) {
-        next = [prev[1], id];
       } else {
         next = [...prev, id];
-      }
-      
-      if (next.length === 2) {
-        setActiveRightTab('comparison');
       }
       return next;
     });
@@ -484,6 +489,45 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleBatchAf3Screen = async () => {
+    if (compareIds.length === 0) return;
+    
+    setIsBatchAf3Running(true);
+    setBatchAf3Message(null);
+    setBatchAf3Progress({ total: compareIds.length, completed: 0 });
+    
+    // Process AF3 queries in parallel batches
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < compareIds.length; i += BATCH_SIZE) {
+      const batchIds = compareIds.slice(i, i + BATCH_SIZE);
+      const batchPromises = batchIds.map(async (id) => {
+        const candidate = candidates.find(c => c.id === id);
+        if (!candidate) return;
+        
+        try {
+          // Pre-warm the cache or submit the jobs
+          await fetch('/api/predict/af3', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sequence: candidate.sequence, targetReceptor: params?.targetReceptor || 'TrkB Receptor' })
+          });
+        } catch (error) {
+          console.error(`Error triggering AF3 for candidate ${id}:`, error);
+        }
+      });
+      
+      await Promise.all(batchPromises);
+      setBatchAf3Progress(prev => ({ ...prev, completed: Math.min(prev.total, prev.completed + batchIds.length) }));
+    }
+    
+    setBatchAf3Message(`Successfully dispatched ${compareIds.length} parallel AlphaFold jobs.`);
+    setIsBatchAf3Running(false);
+    
+    setTimeout(() => {
+      setBatchAf3Message(null);
+    }, 5000);
   };
 
   // Batch Ingestion and high-throughput parsing logic
@@ -1607,28 +1651,53 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
         )}
 
         {compareIds.length > 0 && (
-          <div className="bg-[#0A0B0E] p-2 rounded-lg border border-emerald-500/20 flex items-center justify-between font-mono text-[9px] text-left shrink-0 animate-fade-in">
-            <div className="flex items-center space-x-2">
-              <span className="text-emerald-400 font-semibold">⚖️ {compareIds.length}/2 Selected</span>
-              <span className="text-slate-500 hidden xl:inline text-[8px]">
-                {compareIds.length === 1 ? 'Select a second peptide lead' : 'Lead assets aligned'}
-              </span>
+          <div className="bg-[#0A0B0E] p-2 rounded-lg border border-emerald-500/20 flex flex-col space-y-2 font-mono text-[9px] text-left shrink-0 animate-fade-in">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <span className="text-emerald-400 font-semibold">⚖️ {compareIds.length} Selected</span>
+                <span className="text-slate-500 hidden xl:inline text-[8px]">
+                  Batch actions ready
+                </span>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={handleBatchAf3Screen}
+                  disabled={isBatchAf3Running}
+                  className={`px-2 py-1 flex items-center space-x-1 rounded text-[8px] font-bold uppercase tracking-wider transition-colors border ${
+                    isBatchAf3Running
+                      ? 'bg-blue-900/50 text-blue-300 border-blue-500/30 cursor-wait'
+                      : 'bg-[#4285F4]/20 hover:bg-[#4285F4]/40 text-blue-400 border-blue-500/30 cursor-pointer'
+                  }`}
+                  title="Trigger parallel AlphaFold structural inferences for all selected candidates"
+                >
+                  <Database size={10} className={isBatchAf3Running ? "text-blue-400 animate-pulse" : "text-blue-400"} />
+                  <span>{isBatchAf3Running ? `Inferring (${batchAf3Progress.completed}/${batchAf3Progress.total})` : 'Batch AF3'}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    if (compareIds.length >= 2) {
+                      setActiveRightTab('comparison');
+                    }
+                  }}
+                  disabled={compareIds.length < 2}
+                  className={`px-2 py-1 rounded text-[8px] font-bold uppercase tracking-wider transition-colors border ${
+                    compareIds.length >= 2 
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 cursor-pointer' 
+                      : 'bg-white/5 text-slate-600 border-white/5 cursor-not-allowed'
+                  }`}
+                  title="Requires at least 2 candidates"
+                >
+                  Compare
+                </button>
+              </div>
             </div>
-            <button
-              onClick={() => {
-                if (compareIds.length === 2) {
-                  setActiveRightTab('comparison');
-                }
-              }}
-              disabled={compareIds.length < 2}
-              className={`px-2 py-1 rounded text-[8px] font-bold uppercase tracking-wider transition-colors border ${
-                compareIds.length === 2 
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 cursor-pointer' 
-                  : 'bg-white/5 text-slate-600 border-white/5 cursor-not-allowed'
-              }`}
-            >
-              Compare Side-by-Side
-            </button>
+            
+            {batchAf3Message && (
+              <div className="bg-blue-950/30 text-blue-400 border border-blue-900/40 rounded px-2 py-1 text-[8px] animate-fade-in flex items-center space-x-1.5">
+                <Check size={10} />
+                <span>{batchAf3Message}</span>
+              </div>
+            )}
           </div>
         )}
 
@@ -1998,13 +2067,64 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
               <Database size={10} className={activeRightTab === 'alphafold' ? "text-white" : "text-blue-400 opacity-70"} />
               <span>AlphaFold</span>
             </button>
+            <button
+              onClick={() => setActiveRightTab('toxicity')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'toxicity'
+                  ? 'bg-rose-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              <AlertTriangle size={10} className={activeRightTab === 'toxicity' ? "text-white" : "text-rose-400 opacity-70"} />
+              <span>Toxicity</span>
+            </button>
+            <button
+              onClick={() => setActiveRightTab('crispr')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'crispr'
+                  ? 'bg-sky-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              sgRNA
+            </button>
+            <button
+              onClick={() => setActiveRightTab('simulation')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'simulation'
+                  ? 'bg-indigo-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              In Silico PK
+            </button>
+            <button
+              onClick={() => setActiveRightTab('synthesis')}
+              disabled={!selectedCandidate}
+              className={`px-3 py-1.5 rounded text-[10px] tracking-wider font-semibold uppercase transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                activeRightTab === 'synthesis'
+                  ? 'bg-amber-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              Synthesis Cost
+            </button>
           </div>
           <span className="text-[9px] text-slate-500 leading-none uppercase">
             {activeRightTab === 'dossier' && selectedCandidate 
               ? 'PRECLINICAL BIO-DOSSIER' 
               : activeRightTab === 'comparison'
                 ? 'Lead Parameter Contrast Matrix'
-                : 'COHORT METRICS & DISTRIBUTION'}
+                : activeRightTab === 'crispr'
+                  ? 'CRISPR Validation'
+                  : activeRightTab === 'simulation'
+                    ? 'In Silico Digital Twin'
+                    : activeRightTab === 'synthesis'
+                      ? 'Synthesis Economics'
+                      : 'COHORT METRICS & DISTRIBUTION'}
           </span>
         </div>
 
@@ -3229,6 +3349,14 @@ export const DossierSection: React.FC<DossierSectionProps> = ({
               </div>
             )}
           </div>
+        ) : activeRightTab === 'toxicity' && selectedCandidate ? (
+          <ToxicityProfile candidates={candidates} />
+        ) : activeRightTab === 'crispr' ? (
+          <GenomicValidation candidate={selectedCandidate} />
+        ) : activeRightTab === 'simulation' ? (
+          <PatientSimulation candidate={selectedCandidate} />
+        ) : activeRightTab === 'synthesis' ? (
+          <SynthesisEstimator candidate={selectedCandidate} />
         ) : (
           /* COHORT ANALYTICS & DISTRIBUTION CHART VIEW */
           <div className="flex-1 overflow-y-auto p-5 space-y-4 flex flex-col min-h-0 bg-[#0A0B0E]/20">
